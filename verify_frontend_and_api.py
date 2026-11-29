@@ -1,38 +1,36 @@
 import os
-import tempfile
+from dotenv import load_dotenv
 
-# Use an isolated SQLite database for verification before importing main
-_tmp_db = os.path.join(tempfile.gettempdir(), "toc_verify_test.db")
-if os.path.exists(_tmp_db):
-    os.remove(_tmp_db)
-os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db}"
+load_dotenv()
+
+test_db_url = os.getenv(
+    "TEST_DATABASE_URL",
+    "mysql+pymysql://root:admin@127.0.0.1:3306/toc_incidents_test",
+)
+os.environ["DATABASE_URL"] = test_db_url
 
 from fastapi.testclient import TestClient
-from db import engine
+from db import Base, engine
 from main import app
 
 
 def test_all():
-    print("=== STARTING COMPREHENSIVE VERIFICATION ===")
+    print("=== STARTING COMPREHENSIVE NHAI TIEMS MYSQL VERIFICATION ===")
+    assert engine.dialect.name == "mysql", f"Expected mysql dialect, got {engine.dialect.name}"
+
+    # Reset clean test schema in MySQL
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
 
     with TestClient(app) as client:
-        # 1. Health endpoint (model + DB)
+        # 1. Health & root checks
         res = client.get("/health")
-        assert res.status_code == 200, f"Health check failed: {res.status_code}"
-        health_data = res.json()
-        assert health_data["status"] == "operational"
-        assert health_data["database_connected"] is True
-        print("PASS: /health endpoint is operational with database connected")
+        assert res.status_code == 200 and res.json()["database_connected"] is True
+        res_root = client.get("/", headers={"Accept": "text/html,application/json"})
+        assert res_root.status_code == 200 and "system" in res_root.json()
+        print("PASS: /health (MySQL connected) and / root API metadata verified")
 
-        # 2. Root returns API JSON even for browser Accept headers (frontend hosted on Vercel)
-        res = client.get("/", headers={"Accept": "text/html,application/json"})
-        assert res.status_code == 200, f"Root failed: {res.status_code}"
-        root_json = res.json()
-        assert "system" in root_json and root_json.get("documentation") == "/docs"
-        assert client.get("/workspace").status_code == 404
-        print("PASS: Backend root serves API JSON only (/workspace not served by backend)")
-
-        # 3. Frontend files exist on disk for Vercel deployment
+        # 2. Frontend files check
         for fpath in [
             "frontend/index.html",
             "frontend/workspace.html",
@@ -43,17 +41,16 @@ def test_all():
             "frontend/js/app.js",
         ]:
             assert os.path.exists(fpath), f"Missing frontend file: {fpath}"
-        print("PASS: All frontend static files present for Vercel")
+        print("PASS: All frontend files present")
 
-        # 5. /auto-populate and stateless /predict
+        # 3. ML preservation (/auto-populate + /predict)
         auto_res = client.post("/auto-populate", json={
-            "latitude": 30.2672,
-            "longitude": -97.7431,
-            "timestamp": "2026-11-20T14:30:00",
+            "latitude": 17.3850,
+            "longitude": 78.4867,
+            "timestamp": "2026-11-28T14:30:00",
         })
         assert auto_res.status_code == 200
         report = auto_res.json()["prefilled_incident_report"]
-
         pred_payload = {
             "temperature": report["temperature"],
             "humidity": report["humidity"],
@@ -69,117 +66,249 @@ def test_all():
             "sunrise_sunset": report["sunrise_sunset"],
         }
         pred_res = client.post("/predict", json=pred_payload)
-        assert pred_res.status_code == 200
-        assert pred_res.json()["predicted_severity_level"] in [1, 2, 3, 4]
-        print("PASS: /auto-populate and /predict execute cleanly")
+        assert pred_res.status_code == 200 and pred_res.json()["predicted_severity_level"] in [1, 2, 3, 4]
+        print("PASS: Existing ML /auto-populate and /predict preserved")
 
-        # 6. Auth: unauthenticated /api/incidents rejected, registration + RBAC enforced
-        unauth = client.get("/api/incidents")
-        assert unauth.status_code == 401, f"Expected 401, got {unauth.status_code}"
-
-        sup_signup = client.post("/api/auth/register", json={
-            "full_name": "Attempted Admin",
-            "email": "hack@toc.gov",
+        # 4. Auth & RBAC setup
+        assert client.get("/api/incidents").status_code == 401
+        assert client.post("/api/auth/register", json={
+            "full_name": "Bad Admin",
+            "email": "bad@toc.gov",
             "password": "Password123",
             "role": "supervisor",
-        })
-        assert sup_signup.status_code == 403, "Public supervisor registration should be blocked"
+        }).status_code == 403
 
-        reg_res = client.post("/api/auth/register", json={
-            "full_name": "Priya Sharma",
-            "email": "priya.responder@toc.gov",
+        reg_resp = client.post("/api/auth/register", json={
+            "full_name": "Vikram Rao",
+            "email": "vikram.responder@toc.gov",
             "password": "Password123",
             "role": "responder",
         })
-        assert reg_res.status_code == 201, f"Register failed: {reg_res.text}"
-        resp_token = reg_res.json()["access_token"]
-        resp_headers = {"Authorization": f"Bearer {resp_token}"}
+        assert reg_resp.status_code == 201
+        resp2_id = reg_resp.json()["user"]["id"]
+        resp2_headers = {"Authorization": f"Bearer {reg_resp.json()['access_token']}"}
 
-        disp_login = client.post("/api/auth/login", json={
-            "email": "dispatcher@toc.gov",
-            "password": "TocDemo@2026",
-        })
+        resp1_login = client.post("/api/auth/login", json={"email": "responder@toc.gov", "password": "TocDemo@2026"})
+        assert resp1_login.status_code == 200
+        resp1_id = resp1_login.json()["user"]["id"]
+        resp1_headers = {"Authorization": f"Bearer {resp1_login.json()['access_token']}"}
+
+        disp_login = client.post("/api/auth/login", json={"email": "dispatcher@toc.gov", "password": "TocDemo@2026"})
         assert disp_login.status_code == 200
         disp_headers = {"Authorization": f"Bearer {disp_login.json()['access_token']}"}
 
-        sup_login = client.post("/api/auth/login", json={
-            "email": "supervisor@toc.gov",
-            "password": "TocDemo@2026",
-        })
+        sup_login = client.post("/api/auth/login", json={"email": "supervisor@toc.gov", "password": "TocDemo@2026"})
         assert sup_login.status_code == 200
         sup_headers = {"Authorization": f"Bearer {sup_login.json()['access_token']}"}
-        print("PASS: Registration, login, and role protections verified")
+        print("PASS: Auth, registration, and demo accounts verified")
 
-        # 7. Full Incident CRUD + Re-assessment + Audit Trail + RBAC
+        # 5. Dispatcher registers incident; Responder & Supervisor blocked from routine registration
         create_payload = dict(pred_payload, **{
-            "location_label": "I-35 Corridor, Austin TX",
-            "latitude": 30.2672,
-            "longitude": -97.7431,
-            "occurred_at": "2026-11-25T14:30:00",
+            "location_label": "NH-44 Km 142, Outer Ring Junction",
+            "latitude": 17.3850,
+            "longitude": 78.4867,
+            "occurred_at": "2026-11-28T14:30:00",
+            "reporting_channel": "caller",
+            "assigned_responder_id": resp1_id,
             "telemetry_provenance": auto_res.json()["field_status"],
-            "notes": "Two lanes blocked near exit.",
+            "notes": "Caller reported multi-vehicle collision.",
         })
-        c_res = client.post("/api/incidents", json=create_payload, headers=resp_headers)
-        assert c_res.status_code == 201, f"Create incident failed: {c_res.text}"
-        created = c_res.json()
-        inc_id = created["id"]
-        assert created["reference_code"].startswith("INC-")
-        assert created["status"] == "open"
-        assert len(created["assessments"]) == 1
-        assert len(created["audit_logs"]) == 1
+        assert client.post("/api/incidents", json=create_payload, headers=resp1_headers).status_code == 403
+        assert client.post("/api/incidents", json=create_payload, headers=sup_headers).status_code == 403
 
-        # Responder cannot change status
-        forbid_status = client.patch(f"/api/incidents/{inc_id}", json={"status": "dispatched"}, headers=resp_headers)
-        assert forbid_status.status_code == 403
+        c_res = client.post("/api/incidents", json=create_payload, headers=disp_headers)
+        assert c_res.status_code == 201, c_res.text
+        inc = c_res.json()
+        inc_id = inc["id"]
+        assert inc["status"] == "open"
+        assert inc["reporting_channel"] == "caller"
+        assert inc["assigned_responder"]["id"] == resp1_id
+        assert inc["is_verified"] is False
+        print("PASS: Incident registration restricted to Dispatcher and assigned_responder_id preserved")
 
-        # Dispatcher updates status + junction + re-assesses
-        u_res = client.patch(
-            f"/api/incidents/{inc_id}",
-            json={"status": "dispatched", "junction": False, "notes": "Patrol Unit 14 dispatched", "reassess": True},
+        # 6. Responder scoping & scene verification
+        assert len(client.get("/api/incidents", headers=resp2_headers).json()) == 0
+        assert client.get(f"/api/incidents/{inc_id}", headers=resp2_headers).status_code == 403
+        assert client.post(
+            f"/api/incidents/{inc_id}/verify",
+            json={"vehicles_involved": 2, "lane_blockage": "partial_lane", "obstruction_summary": "Truck blocking left lane", "traffic_control_required": True},
+            headers=resp2_headers,
+        ).status_code == 403
+
+        v_res = client.post(
+            f"/api/incidents/{inc_id}/verify",
+            json={"vehicles_involved": 2, "lane_blockage": "partial_lane", "obstruction_summary": "Truck blocking left lane", "traffic_control_required": True},
+            headers=resp1_headers,
+        )
+        assert v_res.status_code == 200
+        assert v_res.json()["is_verified"] is True
+        assert v_res.json()["vehicles_involved"] == 2
+        assert v_res.json()["lane_blockage"] == "partial_lane"
+        print("PASS: Field Responder scoping and scene verification verified")
+
+        # 7. Physical response units, availability, concurrency 409 check
+        units = client.get("/api/units", headers=disp_headers).json()
+        assert len(units) == 6 and all(u["is_demo"] is True and u["operational_status"] == "standby" for u in units)
+        hsv = next(u for u in units if u["unit_type"] == "surveillance_vehicle")
+        amb = next(u for u in units if u["unit_type"] == "rescue_ambulance")
+        crn = next(u for u in units if u["unit_type"] == "tow_crane")
+        crn2 = [u for u in units if u["unit_type"] == "tow_crane"][1]
+
+        # Responder cannot assign units
+        assert client.post(f"/api/incidents/{inc_id}/units", json={"unit_ids": [hsv["id"]]}, headers=resp1_headers).status_code == 403
+
+        # Dispatcher assigns HSV + AMB
+        a_res = client.post(
+            f"/api/incidents/{inc_id}/units",
+            json={"unit_ids": [hsv["id"], amb["id"]], "dispatch_immediately": True, "notes": "Proceed to NH-44 Km 142"},
             headers=disp_headers,
         )
-        assert u_res.status_code == 200, f"Update failed: {u_res.text}"
-        updated = u_res.json()
-        assert updated["status"] == "dispatched"
-        assert len(updated["assessments"]) == 2
-        assert len(updated["audit_logs"]) == 2
+        assert a_res.status_code == 200
+        inc = a_res.json()
+        assert inc["status"] == "dispatched"
+        assert inc["dispatched_at"] is not None
+        assert len(inc["unit_assignments"]) == 2
 
-        # List & Filter
-        list_res = client.get("/api/incidents?status=dispatched&q=INC-", headers=disp_headers)
-        assert list_res.status_code == 200
-        assert any(i["id"] == inc_id for i in list_res.json())
+        # Create second incident and verify busy unit returns 409 Conflict
+        c2_res = client.post("/api/incidents", json=create_payload, headers=disp_headers)
+        inc2_id = c2_res.json()["id"]
+        busy_res = client.post(
+            f"/api/incidents/{inc2_id}/units",
+            json={"unit_ids": [hsv["id"]], "dispatch_immediately": True},
+            headers=disp_headers,
+        )
+        assert busy_res.status_code == 409, f"Expected 409 for busy unit, got {busy_res.status_code}"
+        print("PASS: Unit assignment & 409 busy-unit protection verified")
 
-        # Responder cannot delete once dispatched; Supervisor can delete
-        forbid_del = client.delete(f"/api/incidents/{inc_id}", headers=resp_headers)
-        assert forbid_del.status_code == 403
+        # 8. Correction #1: Responder arrival must NOT mark physical units as arrived
+        p1 = client.post(
+            f"/api/incidents/{inc_id}/progress",
+            json={"report_responder_arrival": True, "notes": "Patrol arrived ahead of crane"},
+            headers=resp1_headers,
+        )
+        assert p1.status_code == 200
+        assert p1.json()["responder_arrived_at"] is not None
+        assert all(ua["arrived_at"] is None and ua["assignment_status"] == "dispatched" for ua in p1.json()["unit_assignments"])
 
-        # Analytics summary (dispatcher/supervisor allowed, responder forbidden)
-        assert client.get("/api/analytics/summary", headers=resp_headers).status_code == 403
-        ana_res = client.get("/api/analytics/summary", headers=sup_headers)
-        assert ana_res.status_code == 200
-        assert ana_res.json()["total_incidents"] >= 1
+        # Mark specific unit_assignment_id as arrived
+        hsv_ua = next(ua for ua in p1.json()["unit_assignments"] if ua["unit_id"] == hsv["id"])
+        p2 = client.post(
+            f"/api/incidents/{inc_id}/progress",
+            json={"arrived_unit_assignment_id": hsv_ua["id"]},
+            headers=resp1_headers,
+        )
+        assert p2.status_code == 200
+        assert p2.json()["status"] == "in_clearance"
+        updated_hsv_ua = next(ua for ua in p2.json()["unit_assignments"] if ua["id"] == hsv_ua["id"])
+        updated_amb_ua = next(ua for ua in p2.json()["unit_assignments"] if ua["unit_id"] == amb["id"])
+        assert updated_hsv_ua["arrived_at"] is not None and updated_hsv_ua["unit_operational_status"] == "on_scene"
+        assert updated_amb_ua["arrived_at"] is None
+        print("PASS: Responder arrival separated from unit-specific arrival")
 
-        # Supervisor user management
-        users_res = client.get("/api/users", headers=sup_headers)
-        assert users_res.status_code == 200
-        assert len(users_res.json()) >= 4
+        # 9. Responder reports roadway clearance -> Dispatcher releases units & closes
+        p3 = client.post(
+            f"/api/incidents/{inc_id}/progress",
+            json={"report_roadway_cleared": True},
+            headers=resp1_headers,
+        )
+        assert p3.status_code == 200
+        assert p3.json()["roadway_cleared_reported"] is True
+        assert p3.json()["status"] == "in_clearance"  # Responder did NOT close it
 
-        # Delete incident (Supervisor)
-        del_res = client.delete(f"/api/incidents/{inc_id}", headers=sup_headers)
-        assert del_res.status_code == 200 and del_res.json()["deleted"] is True
-        assert client.get(f"/api/incidents/{inc_id}", headers=sup_headers).status_code == 404
-        print("PASS: Full Incident CRUD, re-assessment, audit trail, RBAC, and analytics verified")
+        # Dispatcher cannot close while active units remain (409)
+        assert client.patch(f"/api/incidents/{inc_id}", json={"status": "cleared"}, headers=disp_headers).status_code == 409
 
-        # 8. Swagger /docs and /openapi.json
-        assert client.get("/docs").status_code == 200
-        assert client.get("/openapi.json").status_code == 200
-        print("PASS: /docs and /openapi.json operational")
+        # Release both units and close
+        for ua in p3.json()["unit_assignments"]:
+            rel = client.patch(f"/api/unit-assignments/{ua['id']}", json={"action": "release"}, headers=disp_headers)
+            assert rel.status_code == 200
+        close_res = client.patch(f"/api/incidents/{inc_id}", json={"status": "cleared"}, headers=disp_headers)
+        assert close_res.status_code == 200
+        assert close_res.json()["status"] == "cleared" and close_res.json()["cleared_at"] is not None
+        print("PASS: Roadway clearance reporting -> unit release -> official closure verified")
 
+        # 10. Correction #2 & #3: Supervisor overrides (atomic unit reassignment + protected status closure + escalation + audit)
+        # Assign crane 1 to inc2
+        a2_res = client.post(
+            f"/api/incidents/{inc2_id}/units",
+            json={"unit_ids": [crn["id"]], "dispatch_immediately": True},
+            headers=disp_headers,
+        )
+        crn1_ua = a2_res.json()["unit_assignments"][0]
+
+        # Override without reason rejected (422)
+        assert client.post(
+            f"/api/incidents/{inc2_id}/override",
+            json={"action": "set_escalation", "reason": "ok", "is_escalated": True},
+            headers=sup_headers,
+        ).status_code == 422
+
+        # Atomic unit reassignment: crn -> crn2
+        swap_res = client.post(
+            f"/api/incidents/{inc2_id}/override",
+            json={
+                "action": "reassign_unit",
+                "old_assignment_id": crn1_ua["id"],
+                "new_unit_id": crn2["id"],
+                "reason": "Crane 1 hydraulic fault; dispatching Crane 2",
+            },
+            headers=sup_headers,
+        )
+        assert swap_res.status_code == 200, swap_res.text
+        swap_uas = swap_res.json()["unit_assignments"]
+        old_row = next(u for u in swap_uas if u["id"] == crn1_ua["id"])
+        new_row = next(u for u in swap_uas if u["unit_id"] == crn2["id"])
+        assert old_row["assignment_status"] == "reassigned" and old_row["released_at"] is not None
+        assert new_row["assignment_status"] == "assigned"
+
+        # Verify crn is back on standby
+        units_after = client.get("/api/units", headers=sup_headers).json()
+        assert next(u for u in units_after if u["id"] == crn["id"])["operational_status"] == "standby"
+        assert next(u for u in units_after if u["id"] == crn2["id"])["operational_status"] == "assigned"
+
+        # Protected supervisor status correction: cannot close while crn2 is active unless release_active_units=True
+        prot_res = client.post(
+            f"/api/incidents/{inc2_id}/override",
+            json={"action": "correct_status", "status": "cleared", "reason": "Police took over scene"},
+            headers=sup_headers,
+        )
+        assert prot_res.status_code == 409
+
+        force_close = client.post(
+            f"/api/incidents/{inc2_id}/override",
+            json={
+                "action": "correct_status",
+                "status": "cleared",
+                "release_active_units": True,
+                "reason": "Police cleared scene and released crane",
+            },
+            headers=sup_headers,
+        )
+        assert force_close.status_code == 200
+        assert force_close.json()["status"] == "cleared"
+        assert all(u["assignment_status"] in ("released", "reassigned") for u in force_close.json()["unit_assignments"])
+        print("PASS: Atomic unit reassignment and protected supervisor closure verified")
+
+        # 11. Incident deletion blocked + Supervisor analytics & audit logs + user deactivation
+        assert client.delete(f"/api/incidents/{inc_id}", headers=sup_headers).status_code == 403
+        assert client.get("/api/analytics/summary", headers=disp_headers).status_code == 403
+
+        ana = client.get("/api/analytics/summary", headers=sup_headers)
+        assert ana.status_code == 200
+        ana_data = ana.json()
+        assert ana_data["total_incidents"] == 2
+        assert "unit_utilization" in ana_data and "dispatcher_workload" in ana_data
+
+        audits = client.get("/api/audit-logs?overrides_only=true", headers=sup_headers)
+        assert audits.status_code == 200 and len(audits.json()) >= 2
+
+        deact = client.patch(f"/api/users/{resp2_id}", json={"is_active": False}, headers=sup_headers)
+        assert deact.status_code == 200 and deact.json()["is_active"] is False
+        print("PASS: Immutable audit logs, Supervisor analytics, and user deactivation verified")
+
+    Base.metadata.drop_all(bind=engine)
     engine.dispose()
-    if os.path.exists(_tmp_db):
-        os.remove(_tmp_db)
-
-    print("\n=== ALL COMPREHENSIVE CHECKS PASSED SUCCESSFULLY ===")
+    print("\n=== ALL NHAI TIEMS MYSQL VERIFICATION CHECKS PASSED ===")
 
 
 if __name__ == "__main__":

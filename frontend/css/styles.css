@@ -843,3 +843,81 @@ input[aria-invalid="true"] { border-color: var(--bad); }
   .kpi-grid { grid-template-columns: repeat(2, 1fr); }
   .queue-filters { grid-template-columns: 1fr; }
 }
+
+/* NHAI TIEMS Units, Flags & Supervisor Override */
+.resource-strip {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+.res-strip-title {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.unit-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.unit-chip {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-alt);
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.unit-chip[data-status="standby"] { color: var(--ok); background: rgba(46, 111, 64, 0.08); border-color: rgba(46, 111, 64, 0.25); }
+.unit-chip[data-status="assigned"], .unit-chip[data-status="dispatched"] { color: var(--warn); background: rgba(194, 109, 25, 0.09); }
+.unit-chip[data-status="on_scene"] { color: var(--primary); background: rgba(140, 120, 81, 0.14); }
+.unit-chip[data-status="out_of_service"] { color: var(--bad); background: rgba(242, 80, 66, 0.08); }
+
+.badge-flag {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+.badge-flag[data-kind="ok"] { color: var(--ok); background: rgba(46, 111, 64, 0.08); }
+.badge-flag[data-kind="warn"] { color: var(--warn); background: rgba(194, 109, 25, 0.1); }
+.badge-flag[data-kind="bad"] { color: var(--bad); background: rgba(242, 80, 66, 0.1); }
+
+.unit-check-grid { display: flex; flex-direction: column; gap: 8px; }
+.unit-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.unit-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sup-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.sup-pills .btn[aria-pressed="true"] {
+  background: var(--ink);
+  color: #ffffff;
+  border-color: var(--ink);
+}
+.override-box {
+  background: #fdf9f5;
+  border: 1px solid var(--line-strong);
+  border-left: 4px solid var(--warn);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+.timeline li[data-override="true"] {
+  border-left: 3px solid var(--warn);
+  background: #fdf9f5;
+}

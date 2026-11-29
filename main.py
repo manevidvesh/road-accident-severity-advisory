@@ -1,10 +1,11 @@
 from contextlib import asynccontextmanager
+from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import pandas as pd
 import joblib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import zoneinfo
 import json
 import urllib.request
@@ -14,12 +15,19 @@ from sqlalchemy.orm import Session, joinedload
 
 from db import Base, SessionLocal, engine, get_db
 from models import (
+    ACTIVE_ASSIGNMENT_STATUSES,
     Incident,
     IncidentAuditLog,
+    ResponseUnit,
     Role,
     SeverityAssessment,
+    UnitAssignment,
     User,
+    VALID_LANE_BLOCKAGES,
+    VALID_REPORTING_CHANNELS,
     VALID_STATUSES,
+    VALID_UNIT_STATUSES,
+    utcnow,
 )
 from auth import (
     create_access_token,
@@ -511,15 +519,18 @@ def get_me(current_user: User = Depends(get_current_user)):
 
 
 @app.get("/api/users/dispatchers")
+@app.get("/api/users/staff")
 def list_assignable_staff(
+    role: str | None = Query(default=None, description="Optional filter: responder, dispatcher, or supervisor"),
     _current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    allowed = ["dispatcher", "supervisor"] if role is None else [role.strip().lower()]
     users = (
         db.query(User)
         .join(Role)
         .options(joinedload(User.role))
-        .filter(User.is_active.is_(True), Role.name.in_(["dispatcher", "supervisor"]))
+        .filter(User.is_active.is_(True), Role.name.in_(allowed))
         .order_by(User.full_name.asc())
         .all()
     )
@@ -565,7 +576,7 @@ def update_user_account(
 
 
 # =====================================================================
-# PERSISTED INCIDENT COMMAND QUEUE (CRUD + LIFECYCLE + ANALYTICS)
+# PERSISTED HIGHWAY INCIDENT COMMAND, UNITS, VERIFICATION & OVERRIDES
 # =====================================================================
 
 class IncidentCreateRequest(IncidentReport):
@@ -573,14 +584,16 @@ class IncidentCreateRequest(IncidentReport):
     latitude: float = Field(..., ge=-90.0, le=90.0)
     longitude: float = Field(..., ge=-180.0, le=180.0)
     occurred_at: str = Field(..., min_length=4, max_length=64)
+    reporting_channel: str = Field(default="caller")
+    assigned_responder_id: int | None = None
     telemetry_provenance: dict[str, str] = Field(default_factory=dict)
     notes: str = Field(default="", max_length=2000)
 
 
 class IncidentUpdateRequest(BaseModel):
+    assigned_responder_id: int | None = None
+    clear_responder: bool = False
     status: str | None = None
-    assigned_to_id: int | None = None
-    clear_assignee: bool = False
     notes: str | None = Field(default=None, max_length=2000)
     crossing: bool | None = None
     junction: bool | None = None
@@ -593,6 +606,68 @@ class IncidentUpdateRequest(BaseModel):
     weather_condition: str | None = None
     sunrise_sunset: str | None = None
     reassess: bool = False
+
+
+class IncidentVerifyRequest(BaseModel):
+    vehicles_involved: int = Field(..., ge=0, le=200)
+    lane_blockage: str = Field(..., description="none, shoulder, partial_lane, or full_carriageway")
+    obstruction_summary: str = Field(default="", max_length=300)
+    traffic_control_required: bool = False
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ResponderProgressRequest(BaseModel):
+    report_responder_arrival: bool = False
+    arrived_unit_assignment_id: int | None = None
+    start_clearance: bool = False
+    report_roadway_cleared: bool = False
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class AssignUnitsRequest(BaseModel):
+    unit_ids: list[int] = Field(..., min_length=1)
+    dispatch_immediately: bool = True
+    notes: str = Field(default="", max_length=500)
+
+
+class UnitAssignmentActionRequest(BaseModel):
+    action: Literal["dispatch", "release"]
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class UnitStatusUpdateRequest(BaseModel):
+    operational_status: Literal["standby", "out_of_service"]
+
+
+class SupervisorOverrideRequest(BaseModel):
+    action: Literal["reassign_responder", "reassign_unit", "correct_status", "set_escalation"]
+    reason: str = Field(..., min_length=5, max_length=500)
+    assigned_responder_id: int | None = None
+    old_assignment_id: int | None = None
+    new_unit_id: int | None = None
+    status: str | None = None
+    release_active_units: bool = False
+    is_escalated: bool | None = None
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def _is_incident_delayed(inc: Incident, now_utc: datetime) -> bool:
+    if inc.status == "cleared":
+        return False
+    created = _as_utc(inc.created_at)
+    if created is None:
+        return False
+    if inc.status == "open" and (now_utc - created) > timedelta(minutes=15):
+        return True
+    disp = _as_utc(inc.dispatched_at)
+    if inc.status == "dispatched" and disp and (now_utc - disp) > timedelta(minutes=30):
+        return True
+    return False
 
 
 def _serialize_assessment(a: SeverityAssessment) -> dict:
@@ -612,12 +687,58 @@ def _serialize_assessment(a: SeverityAssessment) -> dict:
 def _serialize_audit(log: IncidentAuditLog) -> dict:
     return {
         "id": log.id,
+        "incident_id": log.incident_id,
         "action": log.action,
         "from_status": log.from_status,
         "to_status": log.to_status,
         "detail": log.detail,
+        "is_override": bool(log.is_override),
+        "previous_value": log.previous_value,
+        "new_value": log.new_value,
         "actor_name": log.actor.full_name if log.actor else "System",
         "created_at": log.created_at.isoformat() if log.created_at else None,
+    }
+
+
+def _serialize_unit(unit: ResponseUnit, active_ref: str | None = None) -> dict:
+    return {
+        "id": unit.id,
+        "unit_code": unit.unit_code,
+        "unit_type": unit.unit_type,
+        "corridor_zone": unit.corridor_zone,
+        "operational_status": unit.operational_status,
+        "is_demo": bool(unit.is_demo),
+        "active_incident_ref": active_ref,
+        "created_at": unit.created_at.isoformat() if unit.created_at else None,
+    }
+
+
+def _serialize_unit_assignment(ua: UnitAssignment) -> dict:
+    return {
+        "id": ua.id,
+        "incident_id": ua.incident_id,
+        "unit_id": ua.unit_id,
+        "unit_code": ua.unit.unit_code if ua.unit else None,
+        "unit_type": ua.unit.unit_type if ua.unit else None,
+        "corridor_zone": ua.unit.corridor_zone if ua.unit else None,
+        "unit_operational_status": ua.unit.operational_status if ua.unit else None,
+        "assignment_status": ua.assignment_status,
+        "assigned_by": ua.assigned_by.full_name if ua.assigned_by else None,
+        "assigned_at": ua.assigned_at.isoformat() if ua.assigned_at else None,
+        "dispatched_at": ua.dispatched_at.isoformat() if ua.dispatched_at else None,
+        "arrived_at": ua.arrived_at.isoformat() if ua.arrived_at else None,
+        "released_at": ua.released_at.isoformat() if ua.released_at else None,
+        "notes": ua.notes,
+    }
+
+
+def _serialize_user_ref(user: User | None) -> dict | None:
+    if not user:
+        return None
+    return {
+        "id": user.id,
+        "full_name": user.full_name,
+        "role": user.role.name if user.role else "",
     }
 
 
@@ -628,10 +749,14 @@ def _serialize_incident(inc: Incident, include_history: bool = False) -> dict:
     except Exception:
         provenance = {}
 
+    now_utc = utcnow()
+    active_units = [ua for ua in inc.unit_assignments if ua.assignment_status in ACTIVE_ASSIGNMENT_STATUSES]
+
     data = {
         "id": inc.id,
         "reference_code": inc.reference_code,
         "status": inc.status,
+        "reporting_channel": inc.reporting_channel,
         "location_label": inc.location_label,
         "latitude": inc.latitude,
         "longitude": inc.longitude,
@@ -649,18 +774,27 @@ def _serialize_incident(inc: Incident, include_history: bool = False) -> dict:
         "weather_condition": inc.weather_condition,
         "sunrise_sunset": inc.sunrise_sunset,
         "telemetry_provenance": provenance,
+        "is_verified": bool(inc.is_verified),
+        "verified_at": inc.verified_at.isoformat() if inc.verified_at else None,
+        "responder_arrived_at": inc.responder_arrived_at.isoformat() if inc.responder_arrived_at else None,
+        "vehicles_involved": inc.vehicles_involved,
+        "lane_blockage": inc.lane_blockage,
+        "obstruction_summary": inc.obstruction_summary,
+        "traffic_control_required": bool(inc.traffic_control_required),
+        "roadway_cleared_reported": bool(inc.roadway_cleared_reported),
+        "is_escalated": bool(inc.is_escalated),
+        "escalation_reason": inc.escalation_reason,
+        "is_delayed": _is_incident_delayed(inc, now_utc),
         "notes": inc.notes,
-        "reported_by": {
-            "id": inc.reported_by.id,
-            "full_name": inc.reported_by.full_name,
-            "role": inc.reported_by.role.name if inc.reported_by.role else "responder",
-        } if inc.reported_by else None,
-        "assigned_to": {
-            "id": inc.assigned_to.id,
-            "full_name": inc.assigned_to.full_name,
-            "role": inc.assigned_to.role.name if inc.assigned_to.role else "dispatcher",
-        } if inc.assigned_to else None,
+        "reported_by": _serialize_user_ref(inc.reported_by),
+        "assigned_to": _serialize_user_ref(inc.assigned_to),
+        "assigned_responder": _serialize_user_ref(inc.assigned_responder),
+        "active_unit_count": len(active_units),
+        "unit_assignments": [_serialize_unit_assignment(ua) for ua in inc.unit_assignments],
         "latest_assessment": _serialize_assessment(latest) if latest else None,
+        "dispatched_at": inc.dispatched_at.isoformat() if inc.dispatched_at else None,
+        "in_clearance_at": inc.in_clearance_at.isoformat() if inc.in_clearance_at else None,
+        "cleared_at": inc.cleared_at.isoformat() if inc.cleared_at else None,
         "created_at": inc.created_at.isoformat() if inc.created_at else None,
         "updated_at": inc.updated_at.isoformat() if inc.updated_at else None,
     }
@@ -676,8 +810,11 @@ def _load_incident_or_404(db: Session, incident_id: int) -> Incident:
         .options(
             joinedload(Incident.reported_by).joinedload(User.role),
             joinedload(Incident.assigned_to).joinedload(User.role),
+            joinedload(Incident.assigned_responder).joinedload(User.role),
             joinedload(Incident.assessments).joinedload(SeverityAssessment.assessed_by),
             joinedload(Incident.audit_logs).joinedload(IncidentAuditLog.actor),
+            joinedload(Incident.unit_assignments).joinedload(UnitAssignment.unit),
+            joinedload(Incident.unit_assignments).joinedload(UnitAssignment.assigned_by),
         )
         .filter(Incident.id == incident_id)
         .first()
@@ -687,19 +824,49 @@ def _load_incident_or_404(db: Session, incident_id: int) -> Incident:
     return inc
 
 
+def _validate_active_responder(db: Session, user_id: int) -> User:
+    responder = (
+        db.query(User)
+        .join(Role)
+        .options(joinedload(User.role))
+        .filter(User.id == user_id, User.is_active.is_(True), Role.name == "responder")
+        .first()
+    )
+    if not responder:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Assigned responder must be an active user with the 'responder' role.",
+        )
+    return responder
+
+
 @app.post("/api/incidents", status_code=status.HTTP_201_CREATED)
 def create_incident(
     payload: IncidentCreateRequest,
-    current_user: User = Depends(get_current_user),
+    dispatcher: User = Depends(require_roles("dispatcher")),
     db: Session = Depends(get_db),
 ):
+    channel = payload.reporting_channel.strip().lower()
+    if channel not in VALID_REPORTING_CHANNELS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"reporting_channel must be one of: {', '.join(VALID_REPORTING_CHANNELS)}.",
+        )
+
+    responder = None
+    if payload.assigned_responder_id is not None:
+        responder = _validate_active_responder(db, payload.assigned_responder_id)
+
     prediction = run_severity_model(payload)
-    date_tag = datetime.now(timezone.utc).strftime("%Y%m%d")
+    now = utcnow()
+    date_tag = now.strftime("%Y%m%d")
 
     inc = Incident(
-        reference_code=f"TMP-{date_tag}-{int(datetime.now(timezone.utc).timestamp() * 1000)}",
-        reported_by_id=current_user.id,
-        assigned_to_id=current_user.id if current_user.role and current_user.role.name in ("dispatcher", "supervisor") else None,
+        reference_code=f"TMP-{date_tag}-{int(now.timestamp() * 1000)}",
+        reported_by_id=dispatcher.id,
+        assigned_to_id=dispatcher.id,
+        assigned_responder_id=responder.id if responder else None,
+        reporting_channel=channel,
         location_label=payload.location_label.strip(),
         latitude=payload.latitude,
         longitude=payload.longitude,
@@ -724,26 +891,28 @@ def create_incident(
     db.flush()
     inc.reference_code = f"INC-{date_tag}-{inc.id:04d}"
 
-    assessment = SeverityAssessment(
-        incident_id=inc.id,
-        assessed_by_id=current_user.id,
-        predicted_severity=prediction["predicted_severity_level"],
-        impact_tier=prediction["impact_tier"],
-        estimated_clearance_time=prediction["estimated_clearance_time"],
-        dispatch_priority=prediction["dispatch_priority"],
-        recommended_action=prediction["recommended_action"],
-        confidence_json=json.dumps(prediction["confidence_distribution_percent"]),
+    db.add(
+        SeverityAssessment(
+            incident_id=inc.id,
+            assessed_by_id=dispatcher.id,
+            predicted_severity=prediction["predicted_severity_level"],
+            impact_tier=prediction["impact_tier"],
+            estimated_clearance_time=prediction["estimated_clearance_time"],
+            dispatch_priority=prediction["dispatch_priority"],
+            recommended_action=prediction["recommended_action"],
+            confidence_json=json.dumps(prediction["confidence_distribution_percent"]),
+        )
     )
-    db.add(assessment)
 
+    resp_note = f" Assigned responder: {responder.full_name}." if responder else ""
     db.add(
         IncidentAuditLog(
             incident_id=inc.id,
-            actor_id=current_user.id,
+            actor_id=dispatcher.id,
             action="CREATED",
             from_status=None,
             to_status="open",
-            detail=f"Logged incident and ran severity assessment (Level {prediction['predicted_severity_level']} · {prediction['dispatch_priority']}).",
+            detail=f"Registered via {channel} with ML severity Level {prediction['predicted_severity_level']} ({prediction['dispatch_priority']}).{resp_note}",
         )
     )
     db.commit()
@@ -756,7 +925,8 @@ def list_incidents(
     status_filter: str | None = Query(default=None, alias="status"),
     severity: int | None = Query(default=None, ge=1, le=4),
     q: str | None = Query(default=None, max_length=120),
-    mine_only: bool = Query(default=False),
+    escalated_only: bool = Query(default=False),
+    delayed_only: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -765,14 +935,22 @@ def list_incidents(
         .options(
             joinedload(Incident.reported_by).joinedload(User.role),
             joinedload(Incident.assigned_to).joinedload(User.role),
+            joinedload(Incident.assigned_responder).joinedload(User.role),
             joinedload(Incident.assessments).joinedload(SeverityAssessment.assessed_by),
+            joinedload(Incident.unit_assignments).joinedload(UnitAssignment.unit),
+            joinedload(Incident.unit_assignments).joinedload(UnitAssignment.assigned_by),
         )
         .order_by(Incident.created_at.desc(), Incident.id.desc())
     )
+
+    role_name = current_user.role.name if current_user.role else "responder"
+    if role_name == "responder":
+        query = query.filter(Incident.assigned_responder_id == current_user.id)
+
     if status_filter and status_filter in VALID_STATUSES:
         query = query.filter(Incident.status == status_filter)
-    if mine_only:
-        query = query.filter(Incident.reported_by_id == current_user.id)
+    if escalated_only:
+        query = query.filter(Incident.is_escalated.is_(True))
     if q:
         pattern = f"%{q.strip()}%"
         query = query.filter(
@@ -786,65 +964,208 @@ def list_incidents(
             item for item in serialized
             if item["latest_assessment"] and item["latest_assessment"]["predicted_severity_level"] == severity
         ]
+    if delayed_only:
+        serialized = [item for item in serialized if item["is_delayed"]]
     return serialized
 
 
 @app.get("/api/incidents/{incident_id}")
 def get_incident(
     incident_id: int,
-    _current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    return _serialize_incident(_load_incident_or_404(db, incident_id), include_history=True)
-
-
-@app.patch("/api/incidents/{incident_id}")
-def update_incident(
-    incident_id: int,
-    payload: IncidentUpdateRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     inc = _load_incident_or_404(db, incident_id)
     role_name = current_user.role.name if current_user.role else "responder"
+    if role_name == "responder" and inc.assigned_responder_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Field Responders can only view incidents assigned to them.",
+        )
+    return _serialize_incident(inc, include_history=True)
 
-    if role_name == "responder":
-        if inc.reported_by_id != current_user.id or inc.status != "open":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Responders can only edit notes or conditions on their own open incidents.",
+
+@app.post("/api/incidents/{incident_id}/verify")
+def verify_incident_at_scene(
+    incident_id: int,
+    payload: IncidentVerifyRequest,
+    responder: User = Depends(require_roles("responder")),
+    db: Session = Depends(get_db),
+):
+    inc = _load_incident_or_404(db, incident_id)
+    if inc.assigned_responder_id != responder.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the assigned Field Responder can verify this incident.",
+        )
+    if inc.status == "cleared":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot verify a cleared incident.")
+
+    blockage = payload.lane_blockage.strip().lower()
+    if blockage not in VALID_LANE_BLOCKAGES or blockage == "unverified":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="lane_blockage must be one of: none, shoulder, partial_lane, full_carriageway.",
+        )
+
+    now = utcnow()
+    inc.is_verified = True
+    if inc.verified_at is None:
+        inc.verified_at = now
+    inc.vehicles_involved = payload.vehicles_involved
+    inc.lane_blockage = blockage
+    inc.obstruction_summary = payload.obstruction_summary.strip()
+    inc.traffic_control_required = payload.traffic_control_required
+    if payload.notes is not None and payload.notes.strip():
+        inc.notes = payload.notes.strip()
+
+    db.add(
+        IncidentAuditLog(
+            incident_id=inc.id,
+            actor_id=responder.id,
+            action="VERIFIED",
+            detail=(
+                f"Scene verified: {payload.vehicles_involved} vehicle(s), "
+                f"lane blockage='{blockage}', traffic_control={payload.traffic_control_required}."
+            ),
+        )
+    )
+    db.commit()
+    db.expire_all()
+    return _serialize_incident(_load_incident_or_404(db, inc.id), include_history=True)
+
+
+@app.post("/api/incidents/{incident_id}/progress")
+def report_responder_progress(
+    incident_id: int,
+    payload: ResponderProgressRequest,
+    responder: User = Depends(require_roles("responder")),
+    db: Session = Depends(get_db),
+):
+    inc = _load_incident_or_404(db, incident_id)
+    if inc.assigned_responder_id != responder.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the assigned Field Responder can submit scene progress.",
+        )
+    if inc.status == "cleared":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Incident is already closed.")
+
+    now = utcnow()
+    old_status = inc.status
+    events = []
+
+    if payload.report_responder_arrival:
+        if inc.responder_arrived_at is None:
+            inc.responder_arrived_at = now
+        events.append("Field Responder arrived at scene")
+
+    if payload.arrived_unit_assignment_id is not None:
+        ua = (
+            db.query(UnitAssignment)
+            .filter(
+                UnitAssignment.id == payload.arrived_unit_assignment_id,
+                UnitAssignment.incident_id == inc.id,
             )
-        if payload.status is not None or payload.assigned_to_id is not None or payload.clear_assignee:
+            .first()
+        )
+        if not ua:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unit assignment not found for this incident.")
+        if ua.assignment_status not in ("assigned", "dispatched"):
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only dispatchers or supervisors can update incident status or assignment.",
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Unit assignment is '{ua.assignment_status}' and cannot be marked arrived.",
             )
+        unit = db.query(ResponseUnit).filter(ResponseUnit.id == ua.unit_id).with_for_update().first()
+        ua.assignment_status = "arrived"
+        ua.arrived_at = now
+        if ua.dispatched_at is None:
+            ua.dispatched_at = now
+        unit.operational_status = "on_scene"
+        events.append(f"Unit {unit.unit_code} arrived on scene")
+        if inc.status == "dispatched":
+            inc.status = "in_clearance"
+            if inc.in_clearance_at is None:
+                inc.in_clearance_at = now
+
+    if payload.start_clearance:
+        if inc.status == "open":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Units must be dispatched before starting roadway clearance.",
+            )
+        if inc.status == "dispatched":
+            inc.status = "in_clearance"
+            if inc.in_clearance_at is None:
+                inc.in_clearance_at = now
+            events.append("Clearance operations started")
+
+    if payload.report_roadway_cleared:
+        if not inc.is_verified:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Verify the incident at the scene before reporting roadway clearance.",
+            )
+        inc.roadway_cleared_reported = True
+        if inc.status == "dispatched":
+            inc.status = "in_clearance"
+            if inc.in_clearance_at is None:
+                inc.in_clearance_at = now
+        events.append("Roadway clearance reported (awaiting Dispatcher closure)")
+
+    if payload.notes is not None and payload.notes.strip() and payload.notes.strip() != inc.notes:
+        inc.notes = payload.notes.strip()
+        events.append("Updated field progress notes")
+
+    if not events:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No progress update provided.")
+
+    action_name = (
+        "ROADWAY_CLEARED_REPORTED"
+        if payload.report_roadway_cleared
+        else ("UNIT_ARRIVED" if payload.arrived_unit_assignment_id else "FIELD_PROGRESS")
+    )
+    db.add(
+        IncidentAuditLog(
+            incident_id=inc.id,
+            actor_id=responder.id,
+            action=action_name,
+            from_status=old_status if old_status != inc.status else None,
+            to_status=inc.status if old_status != inc.status else None,
+            detail="; ".join(events) + ".",
+        )
+    )
+    db.commit()
+    db.expire_all()
+    return _serialize_incident(_load_incident_or_404(db, inc.id), include_history=True)
+
+
+@app.patch("/api/incidents/{incident_id}")
+def update_incident_by_dispatcher(
+    incident_id: int,
+    payload: IncidentUpdateRequest,
+    dispatcher: User = Depends(require_roles("dispatcher")),
+    db: Session = Depends(get_db),
+):
+    inc = _load_incident_or_404(db, incident_id)
+    if inc.status == "cleared":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Closed incidents cannot be modified routinely; Supervisor override is required.",
+        )
 
     changes = []
     old_status = inc.status
 
-    if payload.status is not None:
-        next_status = payload.status.strip().lower()
-        if next_status not in VALID_STATUSES:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Status must be one of: {', '.join(VALID_STATUSES)}.",
-            )
-        if next_status != inc.status:
-            inc.status = next_status
-            changes.append(f"Status changed from {old_status} to {next_status}")
-
-    if payload.clear_assignee:
-        if inc.assigned_to_id is not None:
-            inc.assigned_to_id = None
-            changes.append("Cleared assignee")
-    elif payload.assigned_to_id is not None:
-        assignee = db.query(User).filter(User.id == payload.assigned_to_id, User.is_active.is_(True)).first()
-        if not assignee:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignee account not found.")
-        if inc.assigned_to_id != assignee.id:
-            inc.assigned_to_id = assignee.id
-            changes.append(f"Assigned to {assignee.full_name}")
+    if payload.clear_responder:
+        if inc.assigned_responder_id is not None:
+            inc.assigned_responder_id = None
+            changes.append("Cleared assigned Field Responder")
+    elif payload.assigned_responder_id is not None:
+        resp_user = _validate_active_responder(db, payload.assigned_responder_id)
+        if inc.assigned_responder_id != resp_user.id:
+            inc.assigned_responder_id = resp_user.id
+            changes.append(f"Assigned Field Responder: {resp_user.full_name}")
 
     if payload.notes is not None and payload.notes.strip() != inc.notes:
         inc.notes = payload.notes.strip()
@@ -891,7 +1212,7 @@ def update_incident(
         db.add(
             SeverityAssessment(
                 incident_id=inc.id,
-                assessed_by_id=current_user.id,
+                assessed_by_id=dispatcher.id,
                 predicted_severity=prediction["predicted_severity_level"],
                 impact_tier=prediction["impact_tier"],
                 estimated_clearance_time=prediction["estimated_clearance_time"],
@@ -900,14 +1221,52 @@ def update_incident(
                 confidence_json=json.dumps(prediction["confidence_distribution_percent"]),
             )
         )
-        changes.append(f"Re-assessed severity (Level {prediction['predicted_severity_level']} · {prediction['dispatch_priority']})")
+        changes.append(f"ML reassessment: Level {prediction['predicted_severity_level']} ({prediction['dispatch_priority']})")
+
+    if payload.status is not None:
+        next_status = payload.status.strip().lower()
+        if next_status not in VALID_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Status must be one of: {', '.join(VALID_STATUSES)}.",
+            )
+        if next_status != inc.status:
+            if next_status == "cleared":
+                if inc.status not in ("in_clearance",) and not inc.roadway_cleared_reported:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail="Incident can only be closed after clearance operations / roadway clearance report.",
+                    )
+                active_units = [
+                    ua for ua in inc.unit_assignments if ua.assignment_status in ACTIVE_ASSIGNMENT_STATUSES
+                ]
+                if active_units:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Release all active response units before closing the incident.",
+                    )
+                inc.status = "cleared"
+                inc.cleared_at = utcnow()
+                changes.append("Officially closed incident")
+            elif next_status == "in_clearance" and inc.status == "dispatched":
+                inc.status = "in_clearance"
+                if inc.in_clearance_at is None:
+                    inc.in_clearance_at = utcnow()
+                changes.append("Moved status from dispatched to in_clearance")
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Invalid status transition from '{inc.status}' to '{next_status}'.",
+                )
 
     if changes:
         db.add(
             IncidentAuditLog(
                 incident_id=inc.id,
-                actor_id=current_user.id,
-                action="STATUS_UPDATED" if old_status != inc.status else ("REASSESSED" if (condition_changed or payload.reassess) else "UPDATED"),
+                actor_id=dispatcher.id,
+                action="INCIDENT_CLOSED" if (old_status != inc.status and inc.status == "cleared") else (
+                    "REASSESSED" if (condition_changed or payload.reassess) else "DISPATCHER_UPDATED"
+                ),
                 from_status=old_status if old_status != inc.status else None,
                 to_status=inc.status if old_status != inc.status else None,
                 detail="; ".join(changes) + ".",
@@ -920,51 +1279,521 @@ def update_incident(
 
 
 @app.delete("/api/incidents/{incident_id}")
-def delete_incident(
+def delete_incident_blocked(
     incident_id: int,
-    current_user: User = Depends(get_current_user),
+    _current_user: User = Depends(get_current_user),
+):
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Incident deletion is disabled to preserve operational and audit history.",
+    )
+
+
+# =====================================================================
+# RESPONSE UNITS & ATOMIC ASSIGNMENT LIFECYCLE
+# =====================================================================
+
+@app.get("/api/units")
+def list_response_units(
+    _staff: User = Depends(require_roles("dispatcher", "supervisor")),
     db: Session = Depends(get_db),
 ):
-    inc = db.query(Incident).filter(Incident.id == incident_id).first()
-    if not inc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident record not found.")
+    units = db.query(ResponseUnit).order_by(ResponseUnit.unit_type.asc(), ResponseUnit.unit_code.asc()).all()
+    active_rows = (
+        db.query(UnitAssignment)
+        .options(joinedload(UnitAssignment.incident))
+        .filter(UnitAssignment.assignment_status.in_(ACTIVE_ASSIGNMENT_STATUSES))
+        .all()
+    )
+    active_map = {ua.unit_id: (ua.incident.reference_code if ua.incident else None) for ua in active_rows}
+    return [_serialize_unit(u, active_map.get(u.id)) for u in units]
 
-    role_name = current_user.role.name if current_user.role else "responder"
-    can_delete = role_name == "supervisor" or (inc.reported_by_id == current_user.id and inc.status == "open")
-    if not can_delete:
+
+@app.patch("/api/units/{unit_id}")
+def update_unit_operational_status(
+    unit_id: int,
+    payload: UnitStatusUpdateRequest,
+    _supervisor: User = Depends(require_roles("supervisor")),
+    db: Session = Depends(get_db),
+):
+    unit = db.query(ResponseUnit).filter(ResponseUnit.id == unit_id).with_for_update().first()
+    if not unit:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Response unit not found.")
+    active = (
+        db.query(UnitAssignment)
+        .filter(UnitAssignment.unit_id == unit.id, UnitAssignment.assignment_status.in_(ACTIVE_ASSIGNMENT_STATUSES))
+        .first()
+    )
+    if active:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only supervisors or the original reporter (while status is open) can delete an incident.",
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot change unit service status while it has an active incident assignment.",
+        )
+    unit.operational_status = payload.operational_status
+    db.commit()
+    db.refresh(unit)
+    return _serialize_unit(unit)
+
+
+@app.post("/api/incidents/{incident_id}/units")
+def assign_units_to_incident(
+    incident_id: int,
+    payload: AssignUnitsRequest,
+    dispatcher: User = Depends(require_roles("dispatcher")),
+    db: Session = Depends(get_db),
+):
+    unique_ids = sorted(set(payload.unit_ids))
+    try:
+        inc = db.query(Incident).filter(Incident.id == incident_id).with_for_update().first()
+        if not inc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident record not found.")
+        if inc.status == "cleared":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot assign units to a closed incident.")
+
+        # Lock units in ascending ID order to prevent deadlocks
+        units = (
+            db.query(ResponseUnit)
+            .filter(ResponseUnit.id.in_(unique_ids))
+            .order_by(ResponseUnit.id.asc())
+            .with_for_update()
+            .all()
+        )
+        if len(units) != len(unique_ids):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="One or more response units not found.")
+
+        existing_active = (
+            db.query(UnitAssignment)
+            .filter(
+                UnitAssignment.unit_id.in_(unique_ids),
+                UnitAssignment.assignment_status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+            )
+            .all()
+        )
+        busy_unit_ids = {ua.unit_id for ua in existing_active}
+
+        for unit in units:
+            if unit.operational_status != "standby" or unit.id in busy_unit_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Unit {unit.unit_code} is unavailable (status: {unit.operational_status}).",
+                )
+
+        now = utcnow()
+        old_status = inc.status
+        assigned_codes = []
+        for unit in units:
+            assign_status = "dispatched" if payload.dispatch_immediately else "assigned"
+            unit.operational_status = "dispatched" if payload.dispatch_immediately else "assigned"
+            db.add(
+                UnitAssignment(
+                    incident_id=inc.id,
+                    unit_id=unit.id,
+                    assigned_by_id=dispatcher.id,
+                    assignment_status=assign_status,
+                    assigned_at=now,
+                    dispatched_at=now if payload.dispatch_immediately else None,
+                    notes=payload.notes.strip(),
+                )
+            )
+            assigned_codes.append(unit.unit_code)
+
+        if payload.dispatch_immediately and inc.status == "open":
+            inc.status = "dispatched"
+            if inc.dispatched_at is None:
+                inc.dispatched_at = now
+
+        db.add(
+            IncidentAuditLog(
+                incident_id=inc.id,
+                actor_id=dispatcher.id,
+                action="UNITS_DISPATCHED" if payload.dispatch_immediately else "UNITS_ASSIGNED",
+                from_status=old_status if old_status != inc.status else None,
+                to_status=inc.status if old_status != inc.status else None,
+                detail=f"{'Dispatched' if payload.dispatch_immediately else 'Assigned'} units: {', '.join(assigned_codes)}.",
+            )
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    db.expire_all()
+    return _serialize_incident(_load_incident_or_404(db, incident_id), include_history=True)
+
+
+@app.patch("/api/unit-assignments/{assignment_id}")
+def update_unit_assignment(
+    assignment_id: int,
+    payload: UnitAssignmentActionRequest,
+    dispatcher: User = Depends(require_roles("dispatcher")),
+    db: Session = Depends(get_db),
+):
+    try:
+        ua = db.query(UnitAssignment).filter(UnitAssignment.id == assignment_id).with_for_update().first()
+        if not ua:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unit assignment not found.")
+        unit = db.query(ResponseUnit).filter(ResponseUnit.id == ua.unit_id).with_for_update().first()
+        inc = db.query(Incident).filter(Incident.id == ua.incident_id).with_for_update().first()
+
+        now = utcnow()
+        old_inc_status = inc.status
+
+        if payload.action == "dispatch":
+            if ua.assignment_status != "assigned":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Can only dispatch an 'assigned' unit (current: {ua.assignment_status}).",
+                )
+            ua.assignment_status = "dispatched"
+            ua.dispatched_at = now
+            unit.operational_status = "dispatched"
+            if inc.status == "open":
+                inc.status = "dispatched"
+                if inc.dispatched_at is None:
+                    inc.dispatched_at = now
+            detail = f"Dispatched unit {unit.unit_code}."
+            audit_action = "UNIT_DISPATCHED"
+        else:  # release
+            if ua.assignment_status not in ACTIVE_ASSIGNMENT_STATUSES:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Unit assignment is already '{ua.assignment_status}'.",
+                )
+            ua.assignment_status = "released"
+            ua.released_at = now
+            other_active = (
+                db.query(UnitAssignment)
+                .filter(
+                    UnitAssignment.unit_id == unit.id,
+                    UnitAssignment.id != ua.id,
+                    UnitAssignment.assignment_status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+                )
+                .first()
+            )
+            if not other_active and unit.operational_status != "out_of_service":
+                unit.operational_status = "standby"
+            detail = f"Released unit {unit.unit_code} back to standby."
+            audit_action = "UNIT_RELEASED"
+
+        if payload.notes is not None and payload.notes.strip():
+            ua.notes = payload.notes.strip()
+
+        db.add(
+            IncidentAuditLog(
+                incident_id=inc.id,
+                actor_id=dispatcher.id,
+                action=audit_action,
+                from_status=old_inc_status if old_inc_status != inc.status else None,
+                to_status=inc.status if old_inc_status != inc.status else None,
+                detail=detail,
+            )
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    db.expire_all()
+    return _serialize_incident(_load_incident_or_404(db, ua.incident_id), include_history=True)
+
+
+# =====================================================================
+# SUPERVISOR EXPLICIT OVERRIDES, OVERSIGHT ANALYTICS & AUDIT LOGS
+# =====================================================================
+
+@app.post("/api/incidents/{incident_id}/override")
+def supervisor_override(
+    incident_id: int,
+    payload: SupervisorOverrideRequest,
+    supervisor: User = Depends(require_roles("supervisor")),
+    db: Session = Depends(get_db),
+):
+    reason = payload.reason.strip()
+    if len(reason) < 5:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A meaningful override reason (at least 5 characters) is required.",
         )
 
-    ref = inc.reference_code
-    db.delete(inc)
-    db.commit()
-    return {"deleted": True, "id": incident_id, "reference_code": ref}
+    now = utcnow()
+    try:
+        inc = db.query(Incident).filter(Incident.id == incident_id).with_for_update().first()
+        if not inc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident record not found.")
+
+        old_status = inc.status
+        prev_val = ""
+        new_val = ""
+        detail = ""
+
+        if payload.action == "reassign_responder":
+            if payload.assigned_responder_id is None:
+                raise HTTPException(status_code=422, detail="assigned_responder_id is required.")
+            new_resp = _validate_active_responder(db, payload.assigned_responder_id)
+            old_resp = db.query(User).filter(User.id == inc.assigned_responder_id).first() if inc.assigned_responder_id else None
+            prev_val = old_resp.full_name if old_resp else "Unassigned"
+            new_val = new_resp.full_name
+            inc.assigned_responder_id = new_resp.id
+            detail = f"Supervisor reassigned Field Responder from {prev_val} to {new_val}. Reason: {reason}"
+
+        elif payload.action == "reassign_unit":
+            if payload.old_assignment_id is None or payload.new_unit_id is None:
+                raise HTTPException(status_code=422, detail="old_assignment_id and new_unit_id are required.")
+            old_ua = (
+                db.query(UnitAssignment)
+                .filter(UnitAssignment.id == payload.old_assignment_id, UnitAssignment.incident_id == inc.id)
+                .with_for_update()
+                .first()
+            )
+            if not old_ua or old_ua.assignment_status not in ACTIVE_ASSIGNMENT_STATUSES:
+                raise HTTPException(status_code=409, detail="Old unit assignment is not active.")
+            if old_ua.unit_id == payload.new_unit_id:
+                raise HTTPException(status_code=422, detail="New unit must differ from the existing unit.")
+
+            # Lock both units in ascending ID order to prevent deadlocks
+            unit_ids_sorted = sorted([old_ua.unit_id, payload.new_unit_id])
+            locked_units = (
+                db.query(ResponseUnit)
+                .filter(ResponseUnit.id.in_(unit_ids_sorted))
+                .order_by(ResponseUnit.id.asc())
+                .with_for_update()
+                .all()
+            )
+            units_by_id = {u.id: u for u in locked_units}
+            old_unit = units_by_id.get(old_ua.unit_id)
+            new_unit = units_by_id.get(payload.new_unit_id)
+            if not new_unit:
+                raise HTTPException(status_code=404, detail="Replacement response unit not found.")
+
+            new_unit_busy = (
+                db.query(UnitAssignment)
+                .filter(
+                    UnitAssignment.unit_id == new_unit.id,
+                    UnitAssignment.assignment_status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+                )
+                .first()
+            )
+            if new_unit.operational_status != "standby" or new_unit_busy:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Replacement unit {new_unit.unit_code} is unavailable ({new_unit.operational_status}).",
+                )
+
+            # Atomic swap: preserve old assignment row, free old unit, assign new unit
+            old_ua.assignment_status = "reassigned"
+            old_ua.released_at = now
+            old_unit.operational_status = "standby"
+
+            db.add(
+                UnitAssignment(
+                    incident_id=inc.id,
+                    unit_id=new_unit.id,
+                    assigned_by_id=supervisor.id,
+                    assignment_status="assigned",
+                    assigned_at=now,
+                    notes=f"Supervisor override reassignment: {reason}",
+                )
+            )
+            new_unit.operational_status = "assigned"
+
+            prev_val = f"Unit {old_unit.unit_code} (assignment #{old_ua.id})"
+            new_val = f"Unit {new_unit.unit_code}"
+            detail = f"Supervisor reassigned response unit from {old_unit.unit_code} to {new_unit.unit_code}. Reason: {reason}"
+
+        elif payload.action == "correct_status":
+            if not payload.status or payload.status.strip().lower() not in VALID_STATUSES:
+                raise HTTPException(status_code=422, detail=f"status must be one of: {', '.join(VALID_STATUSES)}.")
+            next_status = payload.status.strip().lower()
+            if next_status == inc.status:
+                raise HTTPException(status_code=422, detail=f"Incident is already in '{next_status}' status.")
+
+            released_codes = []
+            if next_status == "cleared":
+                active_uas = (
+                    db.query(UnitAssignment)
+                    .filter(
+                        UnitAssignment.incident_id == inc.id,
+                        UnitAssignment.assignment_status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+                    )
+                    .with_for_update()
+                    .all()
+                )
+                if active_uas and not payload.release_active_units:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Active response units remain assigned. Explicitly confirm release_active_units=true to close.",
+                    )
+                if active_uas:
+                    u_ids = sorted({ua.unit_id for ua in active_uas})
+                    locked_units = (
+                        db.query(ResponseUnit)
+                        .filter(ResponseUnit.id.in_(u_ids))
+                        .order_by(ResponseUnit.id.asc())
+                        .with_for_update()
+                        .all()
+                    )
+                    u_map = {u.id: u for u in locked_units}
+                    for ua in active_uas:
+                        ua.assignment_status = "released"
+                        ua.released_at = now
+                        u = u_map[ua.unit_id]
+                        if u.operational_status != "out_of_service":
+                            u.operational_status = "standby"
+                        released_codes.append(u.unit_code)
+                inc.cleared_at = now
+            elif next_status == "dispatched" and inc.dispatched_at is None:
+                inc.dispatched_at = now
+            elif next_status == "in_clearance" and inc.in_clearance_at is None:
+                inc.in_clearance_at = now
+
+            prev_val = f"status={old_status}" + (f", active_units={released_codes}" if released_codes else "")
+            new_val = f"status={next_status}" + (", released_units=" + ",".join(released_codes) if released_codes else "")
+            inc.status = next_status
+            release_note = f" Released active units: {', '.join(released_codes)}." if released_codes else ""
+            detail = f"Supervisor status correction ({old_status} -> {next_status}).{release_note} Reason: {reason}"
+
+        elif payload.action == "set_escalation":
+            if payload.is_escalated is None:
+                raise HTTPException(status_code=422, detail="is_escalated boolean is required.")
+            prev_val = f"is_escalated={bool(inc.is_escalated)}"
+            new_val = f"is_escalated={bool(payload.is_escalated)}"
+            inc.is_escalated = payload.is_escalated
+            inc.escalation_reason = reason if payload.is_escalated else ""
+            verb = "Escalated" if payload.is_escalated else "De-escalated"
+            detail = f"Supervisor {verb.lower()} incident. Reason: {reason}"
+
+        db.add(
+            IncidentAuditLog(
+                incident_id=inc.id,
+                actor_id=supervisor.id,
+                action="SUPERVISOR_OVERRIDE",
+                from_status=old_status if old_status != inc.status else None,
+                to_status=inc.status if old_status != inc.status else None,
+                detail=detail,
+                is_override=True,
+                previous_value=prev_val,
+                new_value=new_val,
+            )
+        )
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    db.expire_all()
+    return _serialize_incident(_load_incident_or_404(db, incident_id), include_history=True)
 
 
 @app.get("/api/analytics/summary")
 def analytics_summary(
-    _staff: User = Depends(require_roles("dispatcher", "supervisor")),
+    _supervisor: User = Depends(require_roles("supervisor")),
     db: Session = Depends(get_db),
 ):
-    incidents = db.query(Incident).options(joinedload(Incident.assessments)).all()
+    incidents = (
+        db.query(Incident)
+        .options(
+            joinedload(Incident.assessments),
+            joinedload(Incident.assigned_to).joinedload(User.role),
+        )
+        .all()
+    )
     by_status = {s: 0 for s in VALID_STATUSES}
     by_severity = {"1": 0, "2": 0, "3": 0, "4": 0}
+    now_utc = utcnow()
+    delayed_count = 0
+    escalated_count = 0
 
     for inc in incidents:
         by_status[inc.status] = by_status.get(inc.status, 0) + 1
+        if _is_incident_delayed(inc, now_utc):
+            delayed_count += 1
+        if inc.is_escalated:
+            escalated_count += 1
         if inc.assessments:
             sev = str(inc.assessments[0].predicted_severity)
             by_severity[sev] = by_severity.get(sev, 0) + 1
 
-    total_assessments = db.query(SeverityAssessment).count()
-    active_users = db.query(User).filter(User.is_active.is_(True)).count()
+    units = db.query(ResponseUnit).all()
+    unit_by_status = {s: 0 for s in VALID_UNIT_STATUSES}
+    unit_by_type = {}
+    for u in units:
+        unit_by_status[u.operational_status] = unit_by_status.get(u.operational_status, 0) + 1
+        t_bucket = unit_by_type.setdefault(u.unit_type, {"total": 0, "standby": 0, "deployed": 0, "out_of_service": 0})
+        t_bucket["total"] += 1
+        if u.operational_status == "standby":
+            t_bucket["standby"] += 1
+        elif u.operational_status == "out_of_service":
+            t_bucket["out_of_service"] += 1
+        else:
+            t_bucket["deployed"] += 1
+
+    dispatchers = (
+        db.query(User)
+        .join(Role)
+        .options(joinedload(User.role))
+        .filter(Role.name == "dispatcher")
+        .order_by(User.full_name.asc())
+        .all()
+    )
+    dispatcher_workload = []
+    for d in dispatchers:
+        owned = [i for i in incidents if i.assigned_to_id == d.id]
+        dispatcher_workload.append({
+            "user_id": d.id,
+            "full_name": d.full_name,
+            "is_active": d.is_active,
+            "active_incidents": sum(1 for i in owned if i.status != "cleared"),
+            "total_incidents": len(owned),
+        })
 
     return {
         "total_incidents": len(incidents),
-        "total_assessments": total_assessments,
-        "active_users": active_users,
+        "active_incidents": sum(1 for i in incidents if i.status != "cleared"),
+        "delayed_incidents": delayed_count,
+        "escalated_incidents": escalated_count,
+        "total_assessments": db.query(SeverityAssessment).count(),
+        "active_users": db.query(User).filter(User.is_active.is_(True)).count(),
         "by_status": by_status,
         "by_severity": by_severity,
+        "unit_utilization": {
+            "total_units": len(units),
+            "by_status": unit_by_status,
+            "by_type": unit_by_type,
+        },
+        "dispatcher_workload": dispatcher_workload,
     }
+
+
+@app.get("/api/audit-logs")
+def list_audit_logs(
+    overrides_only: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=500),
+    _supervisor: User = Depends(require_roles("supervisor")),
+    db: Session = Depends(get_db),
+):
+    query = (
+        db.query(IncidentAuditLog)
+        .options(
+            joinedload(IncidentAuditLog.actor),
+            joinedload(IncidentAuditLog.incident),
+        )
+        .order_by(IncidentAuditLog.created_at.desc(), IncidentAuditLog.id.desc())
+    )
+    if overrides_only:
+        query = query.filter(IncidentAuditLog.is_override.is_(True))
+    logs = query.limit(limit).all()
+    out = []
+    for l in logs:
+        item = _serialize_audit(l)
+        item["incident_ref"] = l.incident.reference_code if l.incident else None
+        out.append(item)
+    return out

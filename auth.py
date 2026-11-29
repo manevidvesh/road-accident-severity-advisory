@@ -9,7 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session, joinedload
 
 from db import get_db
-from models import Role, User
+from models import ResponseUnit, Role, User
 
 SECRET_KEY = os.getenv("TOC_JWT_SECRET", "dev-local-toc-advisory-secret-change-in-prod")
 TOKEN_TTL_SECONDS = 12 * 3600
@@ -17,9 +17,9 @@ TOKEN_TTL_SECONDS = 12 * 3600
 bearer_scheme = HTTPBearer(auto_error=False)
 
 ROLE_DEFINITIONS = {
-    "responder": "Field Responder — logs road incidents, retrieves telemetry, and views incident status.",
-    "dispatcher": "TOC Dispatcher — runs severity assessments, assigns units, and updates clearance status.",
-    "supervisor": "TOC Supervisor — oversees operations analytics, manages user roles, and audits/deletes records.",
+    "responder": "Field Responder — verifies scene conditions, reports arrival, field progress, and roadway clearance.",
+    "dispatcher": "TOC Dispatcher — registers incidents, assigns responders and physical units, coordinates dispatch, and closes cleared incidents.",
+    "supervisor": "TOC Supervisor — monitors active/delayed/escalated incidents, unit utilization, dispatcher workload, user access, and explicit overrides.",
 }
 
 
@@ -105,16 +105,6 @@ def get_current_user(
     return user
 
 
-def get_optional_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-    db: Session = Depends(get_db),
-) -> User | None:
-    """Return the authenticated user if a valid bearer token is provided, otherwise None."""
-    if not credentials:
-        return None
-    return get_current_user(credentials, db)
-
-
 def require_roles(*allowed_roles: str):
     """Dependency enforcing that the current user holds one of the allowed roles."""
     def _checker(user: User = Depends(get_current_user)) -> User:
@@ -130,7 +120,7 @@ def require_roles(*allowed_roles: str):
 
 
 def seed_initial_data(db: Session) -> None:
-    """Seed normalized roles and initial demo accounts if absent."""
+    """Seed normalized roles, initial demo accounts, and clearly labelled demo response units."""
     roles_by_name = {}
     for role_name, desc in ROLE_DEFINITIONS.items():
         role = db.query(Role).filter(Role.name == role_name).first()
@@ -138,6 +128,8 @@ def seed_initial_data(db: Session) -> None:
             role = Role(name=role_name, description=desc)
             db.add(role)
             db.flush()
+        else:
+            role.description = desc
         roles_by_name[role_name] = role
 
     demo_accounts = [
@@ -157,4 +149,25 @@ def seed_initial_data(db: Session) -> None:
                     is_active=True,
                 )
             )
+
+    demo_units = [
+        ("DEMO-HSV-01", "surveillance_vehicle", "Demo NH-44 North Plaza"),
+        ("DEMO-HSV-02", "surveillance_vehicle", "Demo NH-48 Interchange"),
+        ("DEMO-AMB-01", "rescue_ambulance", "Demo NH-44 Trauma Post"),
+        ("DEMO-AMB-02", "rescue_ambulance", "Demo NH-48 Toll Bay"),
+        ("DEMO-CRN-01", "tow_crane", "Demo NH-44 Heavy Yard"),
+        ("DEMO-CRN-02", "tow_crane", "Demo NH-48 Junction Yard"),
+    ]
+    if db.query(ResponseUnit).count() == 0:
+        for code, unit_type, zone in demo_units:
+            db.add(
+                ResponseUnit(
+                    unit_code=code,
+                    unit_type=unit_type,
+                    corridor_zone=zone,
+                    operational_status="standby",
+                    is_demo=True,
+                )
+            )
+
     db.commit()

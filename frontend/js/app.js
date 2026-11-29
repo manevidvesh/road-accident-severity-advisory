@@ -528,6 +528,7 @@
     renderEnv();
     clearMessage($("run-msg"));
     syncRoadFromState();
+    if (window.WorkspaceOps && window.WorkspaceOps.onEnterReview) window.WorkspaceOps.onEnterReview();
     go("review");
   }
 
@@ -842,11 +843,15 @@
     if (state.env) {
       Object.keys(state.env).forEach(function (k) { provenance[k] = state.env[k].status; });
     }
+    var chanEl = $("rep-channel");
+    var respEl = $("rep-responder");
     var context = {
       location_label: state.loc ? state.loc.label : "Unknown location",
       latitude: state.loc ? round(state.loc.lat, 4) : 0,
       longitude: state.loc ? round(state.loc.lon, 4) : 0,
       occurred_at: state.date + "T" + state.time + ":00",
+      reporting_channel: chanEl ? chanEl.value : "caller",
+      assigned_responder_id: respEl && respEl.value ? parseInt(respEl.value, 10) : null,
       telemetry_provenance: provenance
     };
     var apiCall = window.WorkspaceOps

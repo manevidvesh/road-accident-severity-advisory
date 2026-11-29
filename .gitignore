@@ -1,8 +1,9 @@
-# Ignore large datasets and local runtime databases
+# Ignore large datasets, secrets, and local runtime databases
 US_Accidents_March23.csv
 *.csv
 *.db
 *.sqlite3
+.env
 
 # Python cache
 __pycache__/

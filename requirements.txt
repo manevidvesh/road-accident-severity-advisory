@@ -5,3 +5,6 @@ pandas
 scikit-learn
 joblib
 sqlalchemy
+pymysql
+cryptography
+python-dotenv

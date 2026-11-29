@@ -168,6 +168,27 @@
       <div id="advanced-fields" class="grid-2"></div>
     </details>
 
+    <div id="dispatch-meta-fields" class="advanced" hidden>
+      <h2>Dispatch registration</h2>
+      <div class="grid-2" style="margin-top: 12px;">
+        <div class="field">
+          <label for="rep-channel">Reporting channel</label>
+          <select id="rep-channel">
+            <option value="caller">Caller / Helpline</option>
+            <option value="patrol">Highway Patrol</option>
+            <option value="police">Police Control</option>
+            <option value="other">Other Channel</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="rep-responder">Assign Field Responder (optional)</label>
+          <select id="rep-responder">
+            <option value="">Unassigned (assign later)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
     <div class="actions">
       <button type="button" id="run-btn" class="btn primary">Run assessment</button>
     </div>
@@ -211,12 +232,12 @@
   </section>
   </div>
 
-  <!-- Command Queue (Persisted CRUD & Stakeholder Workflow) -->
+  <!-- Role Queue (Field Responder Assigned View / Dispatcher Command Queue) -->
   <section id="view-queue" aria-labelledby="h-queue" hidden>
     <div class="queue-header">
       <div>
         <h1 id="h-queue" tabindex="-1" style="margin: 24px 0 6px;">Command Queue</h1>
-        <p class="hint" style="margin: 0;">Persisted incident assessments, dispatch assignments, and audit history.</p>
+        <p id="queue-subtitle" class="hint" style="margin: 0;">Incident coordination, verification, and dispatch lifecycle.</p>
       </div>
       <button type="button" id="queue-refresh-btn" class="btn small">Refresh</button>
     </div>
@@ -226,7 +247,9 @@
     <div id="queue-body" hidden>
       <div class="kpi-grid" id="queue-kpis"></div>
 
-      <div class="queue-filters">
+      <div id="queue-resources" class="resource-strip" hidden></div>
+
+      <div class="queue-filters" id="queue-filters-bar">
         <input type="search" id="filter-q" placeholder="Search INC code or location…" aria-label="Search incidents">
         <select id="filter-status" aria-label="Filter by status">
           <option value="">All statuses</option>
@@ -242,32 +265,41 @@
           <option value="2">Level 2 — Moderate</option>
           <option value="1">Level 1 — Minor</option>
         </select>
-        <label class="mine-toggle">
-          <input type="checkbox" id="filter-mine"> My reports
-        </label>
       </div>
 
       <div id="queue-msg" class="msg" role="status" hidden></div>
       <div id="queue-list" class="queue-list"></div>
     </div>
 
-    <!-- Incident Detail / Update / Audit View -->
+    <!-- Incident Detail View -->
     <div id="queue-detail" class="detail-card" hidden>
       <div class="detail-top">
-        <button type="button" id="detail-back-btn" class="btn small">← Back to queue</button>
+        <button type="button" id="detail-back-btn" class="btn small">← Back to list</button>
         <span id="detail-ref" class="ref-code"></span>
       </div>
       <div id="detail-content"></div>
     </div>
   </section>
 
-  <!-- Operations Analytics & Supervisor User Management -->
+  <!-- Supervisor Operations Oversight (Distinct Dashboard) -->
   <section id="view-analytics" aria-labelledby="h-analytics" hidden>
-    <h1 id="h-analytics" tabindex="-1" style="margin: 24px 0 6px;">Operations & Governance</h1>
-    <p class="hint" style="margin-bottom: 24px;">Live incident breakdown and stakeholder role management.</p>
+    <div class="queue-header">
+      <div>
+        <h1 id="h-analytics" tabindex="-1" style="margin: 24px 0 6px;">Operations Oversight</h1>
+        <p class="hint" style="margin: 0;">Delayed responses, escalations, unit utilization, dispatcher workload, and audit trail.</p>
+      </div>
+      <button type="button" id="sup-refresh-btn" class="btn small">Refresh</button>
+    </div>
 
     <div id="analytics-msg" class="msg" role="status" hidden></div>
     <div id="analytics-content"></div>
+    <div id="analytics-detail" class="detail-card" hidden>
+      <div class="detail-top">
+        <button type="button" id="sup-detail-back-btn" class="btn small">← Back to oversight</button>
+        <span id="sup-detail-ref" class="ref-code"></span>
+      </div>
+      <div id="sup-detail-content"></div>
+    </div>
   </section>
 </main>
 
