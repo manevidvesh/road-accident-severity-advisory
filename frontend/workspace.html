@@ -20,7 +20,7 @@
       <span class="brand-sep" aria-hidden="true">·</span>
       <span class="brand">Incident severity advisory</span>
     </div>
-    <nav aria-label="Workspace views" class="ws-tabs">
+    <nav aria-label="Workspace views" class="ws-tabs" id="ws-tabs" hidden>
       <button type="button" class="ws-tab" id="tab-assess" aria-pressed="true">Assessment</button>
       <button type="button" class="ws-tab" id="tab-queue" aria-pressed="false">Command Queue</button>
       <button type="button" class="ws-tab" id="tab-analytics" aria-pressed="false" hidden>Analytics</button>
@@ -44,7 +44,7 @@
 
 <main class="wrap" id="main-wrap">
 
-  <div id="auth-status-banner" class="banner" data-kind="partial" style="margin-bottom: 16px;" hidden></div>
+  <p id="auth-status-banner" class="guest-note" hidden></p>
 
   <div id="view-assess">
 
@@ -92,7 +92,7 @@
         </details>
       </div>
 
-      <div class="grid-2">
+      <div class="grid-2 when-grid">
         <div class="field">
           <label for="date">Incident date</label>
           <input id="date" type="date" aria-describedby="when-help date-error">
@@ -104,7 +104,7 @@
           <p id="time-error" class="error" role="alert" hidden></p>
         </div>
       </div>
-      <p id="when-help" class="hint">Local time at the incident location.</p>
+      <p id="when-help" class="hint when-help">Local time at the incident location.</p>
 
       <div class="actions">
         <button type="submit" id="get-btn" class="btn primary">Get conditions</button>

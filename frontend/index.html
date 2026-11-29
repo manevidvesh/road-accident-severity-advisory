@@ -29,14 +29,25 @@
   <!-- Hero Section -->
   <section class="landing-hero">
     <div class="wrap-wide">
-      <div class="landing-hero-tag">Operational Decision Support</div>
+      <div class="landing-hero-tag">Highway Incident Operations</div>
       <h1 class="landing-hero-title">Understand the conditions.<br>Assess the impact.</h1>
       <p class="landing-hero-sub">
-        An assisted road accident assessment system combining atmospheric telemetry, roadway geometry, and machine learning to estimate traffic-clearance severity.
+        Log highway accidents, pull live weather for the scene, estimate traffic disruption (Levels 1–4), and coordinate patrol, ambulance, and crane dispatch.
       </p>
 
       <div class="landing-hero-actions">
         <a href="workspace.html" class="btn primary">Start assessment</a>
+      </div>
+
+      <div class="hero-sample" aria-label="Sample incident advisory">
+        <div class="hero-sample-top">
+          <span class="hero-sample-label">Sample Advisory · NH-44 Km 142</span>
+          <span class="tier-badge" data-level="3">Level 3 · High</span>
+        </div>
+        <div class="hero-sample-title">Significant Traffic Backlog (45–90 min clearance)</div>
+        <div class="hero-sample-meta">
+          Light Rain · Junction · Activate Variable Message Signs &amp; reroute transit.
+        </div>
       </div>
     </div>
   </section>
@@ -45,9 +56,9 @@
   <section id="workflow" class="landing-section">
     <div class="wrap-wide">
       <div class="landing-section-header">
-        <span class="landing-section-tag">Workflow Pipeline</span>
+        <span class="landing-section-tag">Workflow</span>
         <h2 class="landing-section-title">How an assessment works</h2>
-        <p class="landing-section-desc">From incident coordinates to operational clearance guidance in three automated steps.</p>
+        <p class="landing-section-desc">From location pin to clearance coordination in three steps.</p>
       </div>
 
       <div class="pipeline-grid">
@@ -56,9 +67,9 @@
             <span class="pipeline-num">STEP 01</span>
             <span class="pipeline-badge">Input</span>
           </div>
-          <h3>Incident Context</h3>
-          <p>Operator pins the incident location via address search or on-scene device GPS, and confirms the local timestamp.</p>
-          <span class="pipeline-pill">Coordinates · Date · Solar Hour</span>
+          <h3>Location &amp; Time</h3>
+          <p>Search the highway location or use device GPS and set the local incident time.</p>
+          <span class="pipeline-pill">Coordinates · Date · Hour</span>
         </div>
 
         <div class="pipeline-card">
@@ -66,18 +77,18 @@
             <span class="pipeline-num">STEP 02</span>
             <span class="pipeline-badge">Automated</span>
           </div>
-          <h3>Telemetry Ingestion</h3>
-          <p>The system queries historical or live atmospheric records for that exact coordinate and hour without manual lookup.</p>
-          <span class="pipeline-pill">Precipitation · Wind · Visibility</span>
+          <h3>Weather Lookup</h3>
+          <p>Fetches hourly weather and day/night conditions for that exact coordinate and time.</p>
+          <span class="pipeline-pill">Rain · Wind · Visibility</span>
         </div>
 
         <div class="pipeline-card">
           <div class="pipeline-card-top">
             <span class="pipeline-num">STEP 03</span>
-            <span class="pipeline-badge">ML Model</span>
+            <span class="pipeline-badge">Dispatch</span>
           </div>
-          <h3>Severity Inference & Dispatch Queue</h3>
-          <p>A class-balanced Random Forest classifier evaluates compound risks, persists the incident to the TOC Command Queue, and tracks role-based clearance workflows.</p>
+          <h3>Severity &amp; Command Queue</h3>
+          <p>Random Forest estimates traffic impact (1–4) while dispatchers coordinate patrol, ambulance, and crane units.</p>
           <span class="pipeline-pill">Tiers 1–4 · RBAC · Audit Log</span>
         </div>
       </div>

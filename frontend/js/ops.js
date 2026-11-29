@@ -124,19 +124,18 @@
       show(openBtn, true);
       show(outBtn, false);
       banner.replaceChildren();
-      banner.appendChild(el("p", {}, [
-        document.createTextNode("Guest ML preview mode. "),
-        (function () {
-          var b = el("button", { className: "link", text: "Sign in", attrs: { type: "button" } });
-          b.addEventListener("click", function () { openAuthModal("login"); });
-          return b;
-        })(),
-        document.createTextNode(" as Field Responder, Dispatcher, or Supervisor for Highway Incident Operations.")
-      ]));
+      banner.appendChild(document.createTextNode("Guest preview — "));
+      var signLink = el("button", { className: "link", text: "sign in", attrs: { type: "button" } });
+      signLink.addEventListener("click", function () { openAuthModal("login"); });
+      banner.appendChild(signLink);
+      banner.appendChild(document.createTextNode(" to save incidents and manage highway response."));
     }
 
+    var wsTabs = $("ws-tabs");
+    show(wsTabs, role !== "guest");
+
     // Distinct role tabs:
-    // - Guest: ML Preview only
+    // - Guest: ML Preview only (tabs hidden on mobile/desktop)
     // - Responder: Assigned Incidents only
     // - Dispatcher: Register Incident + Command Queue
     // - Supervisor: Operations Oversight only
@@ -198,7 +197,42 @@
       .catch(function () { return []; });
   }
 
+  var lastModalFocus = null;
+
+  function getModalFocusables() {
+    var modal = $("auth-modal");
+    if (!modal || modal.hidden) return [];
+    var all = modal.querySelectorAll("button, input, select, a[href], [tabindex]:not([tabindex='-1'])");
+    return Array.prototype.filter.call(all, function (node) {
+      return !node.disabled && node.offsetParent !== null;
+    });
+  }
+
+  function onModalKeydown(ev) {
+    var modal = $("auth-modal");
+    if (!modal || modal.hidden) return;
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeAuthModal();
+      return;
+    }
+    if (ev.key === "Tab") {
+      var list = getModalFocusables();
+      if (!list.length) return;
+      var first = list[0];
+      var last = list[list.length - 1];
+      if (ev.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && document.activeElement === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
   function openAuthModal(tab) {
+    lastModalFocus = document.activeElement;
     switchAuthTab(tab || "login");
     showMsg($("login-msg"), "error", "");
     showMsg($("reg-msg"), "error", "");
@@ -207,7 +241,13 @@
     if (focusEl) focusEl.focus();
   }
 
-  function closeAuthModal() { show($("auth-modal"), false); }
+  function closeAuthModal() {
+    show($("auth-modal"), false);
+    if (lastModalFocus && lastModalFocus.focus) {
+      lastModalFocus.focus();
+      lastModalFocus = null;
+    }
+  }
 
   function switchAuthTab(tab) {
     var isLogin = tab !== "register";
@@ -1161,6 +1201,10 @@
 
     $("open-auth-btn").addEventListener("click", function () { openAuthModal("login"); });
     $("close-auth-btn").addEventListener("click", closeAuthModal);
+    $("auth-modal").addEventListener("click", function (ev) {
+      if (ev.target === $("auth-modal")) closeAuthModal();
+    });
+    document.addEventListener("keydown", onModalKeydown);
     $("signout-btn").addEventListener("click", signOut);
     $("auth-tab-login").addEventListener("click", function () { switchAuthTab("login"); });
     $("auth-tab-register").addEventListener("click", function () { switchAuthTab("register"); });
