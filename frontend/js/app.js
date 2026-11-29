@@ -1020,8 +1020,5 @@
     fetch(API_BASE + "/health").catch(function () {});
   }
 
-  // Exposed only so automated tests can inspect what would be sent; not used by the UI.
-  window.__advisoryDebug = { buildPayload: function () { return buildPayload(); }, state: function () { return state; } };
-
   init();
 })();

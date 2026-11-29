@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 import zoneinfo
 import json
 import urllib.request
-import urllib.error
 from sqlalchemy import text
 from sqlalchemy.orm import Session, joinedload
 
@@ -65,9 +65,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-model = joblib.load("final_severity_model.pkl")
-columns = joblib.load("model_columns.pkl")
-fill_values = joblib.load("fill_values.pkl")
+BASE_DIR = Path(__file__).resolve().parent
+model = joblib.load(BASE_DIR / "final_severity_model.pkl")
+columns = joblib.load(BASE_DIR / "model_columns.pkl")
+fill_values = joblib.load(BASE_DIR / "fill_values.pkl")
 
 # Extract known weather categories from training columns, plus the dropped reference category ('Blowing Dust')
 known_weather_conditions = {
@@ -518,7 +519,6 @@ def get_me(current_user: User = Depends(get_current_user)):
     return _serialize_user(current_user)
 
 
-@app.get("/api/users/dispatchers")
 @app.get("/api/users/staff")
 def list_assignable_staff(
     role: str | None = Query(default=None, description="Optional filter: responder, dispatcher, or supervisor"),

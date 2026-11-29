@@ -1,7 +1,10 @@
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+BACKEND_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BACKEND_DIR.parent
+load_dotenv(BACKEND_DIR / ".env")
 
 test_db_url = os.getenv(
     "TEST_DATABASE_URL",
@@ -40,7 +43,7 @@ def test_all():
             "frontend/js/ops.js",
             "frontend/js/app.js",
         ]:
-            assert os.path.exists(fpath), f"Missing frontend file: {fpath}"
+            assert (ROOT_DIR / fpath).exists(), f"Missing frontend file: {fpath}"
         print("PASS: All frontend files present")
 
         # 3. ML preservation (/auto-populate + /predict)

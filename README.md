@@ -26,23 +26,32 @@ Unlike basic models that only output raw class numbers, this system generates an
 
 ### 1. Install Dependencies
 ```bash
+cd backend
 pip install -r requirements.txt
 ```
 
-### 2. Start the FastAPI Server
+### 2. Start the FastAPI Backend Server
 ```bash
-python -m uvicorn main:app --reload
+cd backend
+python -m uvicorn main:app --reload --port 8000
 ```
-* **Landing Page:** `http://127.0.0.1:8000/`
-* **Assessment & Command Queue Workspace:** `http://127.0.0.1:8000/workspace`
+* **API Metadata:** `http://127.0.0.1:8000/`
 * **Swagger Documentation:** `http://127.0.0.1:8000/docs`
 * **Health Check:** `http://127.0.0.1:8000/health`
+
+### 3. Serve the Frontend Locally
+```bash
+cd frontend
+python -m http.server 5500
+```
+* **Landing Page:** `http://127.0.0.1:5500/index.html`
+* **Workspace (connected to local backend):** `http://127.0.0.1:5500/workspace.html?api=http://127.0.0.1:8000`
 
 ---
 
 ## 🗄️ Database & Stakeholder Roles
-* **Normalized MySQL Schema (`db.py`, `models.py`):** Configured for MySQL 8.0 via SQLAlchemy + PyMySQL (`DATABASE_URL` in `.env`), with `roles`, `users`, `incidents`, `severity_assessments`, and `incident_audit_logs`, foreign-key constraints, `CHECK` constraints, and full CRUD endpoints (`/api/incidents`).
-* **Authentication & RBAC (`auth.py`):** Salted `scrypt` password hashing, HS256 bearer tokens, and three stakeholder roles (`responder`, `dispatcher`, `supervisor`).
+* **Normalized MySQL Schema (`backend/db.py`, `backend/models.py`):** Configured for MySQL 8.0 via SQLAlchemy + PyMySQL (`DATABASE_URL` in `backend/.env`), with `roles`, `users`, `incidents`, `severity_assessments`, `incident_audit_logs`, `response_units`, and `unit_assignments`.
+* **Authentication & RBAC (`backend/auth.py`):** Salted `scrypt` password hashing, HS256 bearer tokens, and three stakeholder roles (`responder`, `dispatcher`, `supervisor`).
 * **Demo Accounts (seeded on startup, password `TocDemo@2026`):** `responder@toc.gov`, `dispatcher@toc.gov`, `supervisor@toc.gov`.
 
 ---

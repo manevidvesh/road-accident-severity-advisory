@@ -11,10 +11,11 @@ Does NOT drop or recreate existing tables.
 
 import argparse
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 
 INCIDENT_COLUMNS = [

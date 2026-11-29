@@ -350,7 +350,6 @@
       ? "Verify scene conditions, report responder/unit arrival, and report roadway clearance."
       : "Review reports, coordinate responders & response units, and record official closure.";
 
-    show($("queue-auth-gate"), false);
     show($("queue-detail"), false);
     show($("queue-body"), true);
     showMsg($("queue-msg"), "loading", "Loading incidents…");
