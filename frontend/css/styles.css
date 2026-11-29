@@ -672,43 +672,6 @@ input[aria-invalid="true"] { border-color: var(--bad); }
 .when-grid .field { margin-bottom: 0; }
 .when-help { margin-top: 6px; margin-bottom: 20px; }
 
-.hero-sample {
-  margin: 28px auto 0;
-  max-width: 560px;
-  text-align: left;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  padding: 16px 20px;
-  box-shadow: 0 4px 16px rgba(2, 8, 38, 0.04);
-}
-.hero-sample-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 6px;
-}
-.hero-sample-label {
-  font-size: 0.75rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-}
-.hero-sample-title {
-  font-family: var(--font-heading);
-  font-weight: 700;
-  color: var(--ink);
-  font-size: 1rem;
-}
-.hero-sample-meta {
-  font-size: 0.875rem;
-  color: var(--muted);
-  margin-top: 4px;
-}
-
 .banner[data-kind="ok"] { border-left-color: var(--ok); }
 
 /* Modal */
