@@ -861,7 +861,11 @@
         });
 
     apiCall.then(function (outcome) {
-      state.result = validatePrediction(outcome.prediction);
+      var pred = Object.assign({}, outcome.prediction);
+      if (!pred.risk_analysis && outcome.incident && outcome.incident.risk_analysis) {
+        pred.risk_analysis = outcome.incident.risk_analysis;
+      }
+      state.result = validatePrediction(pred);
       state.savedIncident = outcome.incident || null;
       renderResult();
       clearMessage(msg);
@@ -893,7 +897,8 @@
     if (probs.length === 0) throw bad("empty distribution");
     probs.sort(function (a, b) { return a.level - b.level; });
     return { level: level, tier: d.impact_tier, clearance: d.estimated_clearance_time,
-             priority: d.dispatch_priority, action: d.recommended_action, probs: probs };
+             priority: d.dispatch_priority, action: d.recommended_action, probs: probs,
+             risk: d.risk_analysis || null };
   }
 
   /* ------------------------------------------------------------------ */
@@ -923,6 +928,34 @@
     [["Clearance window", r.clearance], ["Dispatch priority", r.priority], ["Recommended action", r.action]].forEach(function (pair) {
       sop.appendChild(el("div", {}, [el("dt", { text: pair[0] }), el("dd", { text: pair[1] })]));
     });
+
+    var riskSec = $("res-risk-section");
+    var riskList = $("res-risk-factors");
+    var riskShift = $("res-risk-shift");
+    if (riskSec && riskList && riskShift) {
+      riskList.replaceChildren();
+      if (r.risk) {
+        var shift = r.risk.severe_risk_shift_percent;
+        var sign = shift >= 0 ? "+" : "";
+        riskShift.textContent = "Level 3–4 probability is " + r.risk.severe_probability_percent + "% (" + sign + shift + "% vs. clear-day baseline of " + r.risk.baseline_severe_probability_percent + "%).";
+        var factors = r.risk.active_factors || [];
+        if (factors.length) {
+          factors.forEach(function (f) {
+            riskList.appendChild(el("li", {}, [
+              el("div", { text: f.factor + " — " + f.detail }),
+              el("div", { className: "timeline-meta", text: "Model feature importance: " + f.model_importance_percent + "%" })
+            ]));
+          });
+        } else {
+          riskList.appendChild(el("li", {}, [
+            el("div", { text: "No elevated weather or roadway risk flags active (clear/standard conditions)." })
+          ]));
+        }
+        show(riskSec, true);
+      } else {
+        show(riskSec, false);
+      }
+    }
 
     var n = substitutedCount();
     var note = $("res-inputs-note");

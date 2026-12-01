@@ -504,9 +504,19 @@
       text: "Channel: " + fmtStatus(inc.reporting_channel) + " · Occurred: " + inc.occurred_at + " · Coords: " + inc.latitude.toFixed(4) + ", " + inc.longitude.toFixed(4)
     }));
 
+    var riskSummary = "—";
+    if (inc.risk_analysis) {
+      var ra = inc.risk_analysis;
+      var fNames = (ra.active_factors || []).map(function (f) { return f.factor; });
+      var sign = ra.severe_risk_shift_percent >= 0 ? "+" : "";
+      riskSummary = "L3–4 prob " + ra.severe_probability_percent + "% (" + sign + ra.severe_risk_shift_percent + "% vs. baseline)" +
+        (fNames.length ? " · Drivers: " + fNames.join(", ") : " · No elevated flags");
+    }
+
     var sop = el("dl", { className: "sop" });
     [
       ["ML Impact Advisory", a ? (a.impact_tier + " (" + a.estimated_clearance_time + ") — " + a.recommended_action) : "—"],
+      ["Risk Factor Analysis", riskSummary],
       ["Assigned Responder", inc.assigned_responder ? inc.assigned_responder.full_name : "Unassigned"],
       ["Scene Verification", inc.is_verified
         ? ("Vehicles: " + inc.vehicles_involved + " · Blockage: " + fmtStatus(inc.lane_blockage) + (inc.traffic_control_required ? " · Traffic control required" : "") + (inc.obstruction_summary ? " (" + inc.obstruction_summary + ")" : ""))
@@ -942,6 +952,19 @@
     });
     twoCol.appendChild(wlCard);
     host.appendChild(twoCol);
+
+    if (summary.risk_trends) {
+      var rt = summary.risk_trends;
+      var rtCard = el("div", { className: "chosen", attrs: { style: "margin-top: 12px;" } });
+      rtCard.appendChild(el("div", { className: "chosen-label", text: "Historical Risk Factor Trends (Level 3–4 Incidents: " + rt.high_severity_total + ")" }));
+      rtCard.appendChild(el("div", {
+        className: "q-meta",
+        text: "Junctions: " + rt.junction_count + " · Nighttime: " + rt.nighttime_count +
+          " · Adverse weather: " + rt.adverse_weather_count + " · Low visibility (<5 mi): " + rt.low_visibility_count +
+          " · Partial/full lane blockage: " + rt.lane_blockage_count
+      }));
+      host.appendChild(rtCard);
+    }
 
     // 4. Unit Service Availability Control
     host.appendChild(el("h2", { text: "Demo Response Unit Service Control" }));

@@ -69,8 +69,12 @@ def test_all():
             "sunrise_sunset": report["sunrise_sunset"],
         }
         pred_res = client.post("/predict", json=pred_payload)
-        assert pred_res.status_code == 200 and pred_res.json()["predicted_severity_level"] in [1, 2, 3, 4]
-        print("PASS: Existing ML /auto-populate and /predict preserved")
+        assert pred_res.status_code == 200
+        pred_json = pred_res.json()
+        assert pred_json["predicted_severity_level"] in [1, 2, 3, 4]
+        assert "risk_analysis" in pred_json and "active_factors" in pred_json["risk_analysis"]
+        assert any("Junction" in f["factor"] for f in pred_json["risk_analysis"]["active_factors"])
+        print("PASS: Existing ML /auto-populate and /predict (with risk_analysis) verified")
 
         # 4. Auth & RBAC setup
         assert client.get("/api/incidents").status_code == 401
@@ -301,6 +305,7 @@ def test_all():
         ana_data = ana.json()
         assert ana_data["total_incidents"] == 2
         assert "unit_utilization" in ana_data and "dispatcher_workload" in ana_data
+        assert "risk_trends" in ana_data and "junction_count" in ana_data["risk_trends"]
 
         audits = client.get("/api/audit-logs?overrides_only=true", headers=sup_headers)
         assert audits.status_code == 200 and len(audits.json()) >= 2

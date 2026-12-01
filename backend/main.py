@@ -148,6 +148,119 @@ ADVISORY_PROTOCOLS = {
 }
 
 
+# Precomputed global feature importances from the trained Random Forest (read-only)
+FEATURE_IMPORTANCES = {
+    col: float(imp) for col, imp in zip(columns, getattr(model, "feature_importances_", []))
+}
+
+
+def _severe_prob_pct(probs, classes_list) -> float:
+    total = sum(float(p) for c, p in zip(classes_list, probs) if int(c) in (3, 4))
+    return round(total * 100, 1)
+
+
+def _encode_features(raw_df: pd.DataFrame) -> pd.DataFrame:
+    df = raw_df.copy()
+    for col, median_val in fill_values.items():
+        if col in df.columns:
+            df[col] = df[col].fillna(median_val)
+    encoded = pd.get_dummies(df, columns=["Weather_Condition", "Sunrise_Sunset"])
+    return encoded.reindex(columns=columns, fill_value=0)
+
+
+def analyze_incident_risk(
+    incident: IncidentReport,
+    weather: str,
+    solar: str,
+    probabilities,
+    classes: list,
+) -> dict:
+    """Compute active risk drivers and baseline severe-impact shift without modifying the model."""
+    baseline_df = pd.DataFrame([{
+        "Temperature(F)": fill_values.get("Temperature(F)", 64.0),
+        "Humidity(%)": fill_values.get("Humidity(%)", 68.0),
+        "Visibility(mi)": 10.0,
+        "Wind_Speed(mph)": 5.0,
+        "Precipitation(in)": 0.0,
+        "Crossing": False,
+        "Junction": False,
+        "Traffic_Signal": False,
+        "Month": incident.month,
+        "Hour": 14,
+        "Weather_Condition": "Fair",
+        "Sunrise_Sunset": "Day",
+    }])
+    baseline_probs = model.predict_proba(_encode_features(baseline_df))[0]
+
+    severe_pct = _severe_prob_pct(probabilities, classes)
+    baseline_severe_pct = _severe_prob_pct(baseline_probs, classes)
+    shift_pct = round(severe_pct - baseline_severe_pct, 1)
+
+    factors = []
+    if incident.junction:
+        factors.append({
+            "factor": "Highway Junction / Interchange",
+            "detail": "Junction = Yes",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get("Junction", 0.0) * 100, 2),
+        })
+    if incident.traffic_signal:
+        factors.append({
+            "factor": "Traffic Signal",
+            "detail": "Traffic Signal = Yes",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get("Traffic_Signal", 0.0) * 100, 2),
+        })
+    if incident.crossing:
+        factors.append({
+            "factor": "Pedestrian Crossing",
+            "detail": "Crossing = Yes",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get("Crossing", 0.0) * 100, 2),
+        })
+    if solar == "Night":
+        factors.append({
+            "factor": "Nighttime / Low Light",
+            "detail": "Solar phase = Night",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get("Sunrise_Sunset_Night", 0.0) * 100, 2),
+        })
+    if incident.visibility is not None and incident.visibility < 5.0:
+        factors.append({
+            "factor": f"Reduced Visibility ({incident.visibility} mi)",
+            "detail": "Below 5.0 mi threshold",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get("Visibility(mi)", 0.0) * 100, 2),
+        })
+    if incident.precipitation is not None and incident.precipitation > 0.0:
+        factors.append({
+            "factor": f"Precipitation ({incident.precipitation} in)",
+            "detail": "Wet / hazardous roadway surface",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get("Precipitation(in)", 0.0) * 100, 2),
+        })
+    if incident.wind_speed is not None and incident.wind_speed >= 20.0:
+        factors.append({
+            "factor": f"High Wind ({incident.wind_speed} mph)",
+            "detail": "Sustained wind >= 20 mph",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get("Wind_Speed(mph)", 0.0) * 100, 2),
+        })
+    if weather not in ("Fair", "Clear", "Unknown"):
+        factors.append({
+            "factor": f"Weather: {weather}",
+            "detail": "Adverse / non-clear atmospheric condition",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get(f"Weather_Condition_{weather}", 0.0) * 100, 2),
+        })
+    if incident.hour in (7, 8, 9, 17, 18, 19):
+        factors.append({
+            "factor": f"Peak Traffic Hour ({incident.hour:02d}:00)",
+            "detail": "Morning/evening commute window",
+            "model_importance_percent": round(FEATURE_IMPORTANCES.get("Hour", 0.0) * 100, 2),
+        })
+
+    factors.sort(key=lambda item: item["model_importance_percent"], reverse=True)
+    return {
+        "severe_probability_percent": severe_pct,
+        "baseline_severe_probability_percent": baseline_severe_pct,
+        "severe_risk_shift_percent": shift_pct,
+        "active_factors": factors[:5],
+    }
+
+
 def run_severity_model(incident: IncidentReport) -> dict:
     """Run preprocessing, median imputation, Random Forest inference, and SOP tier mapping."""
     weather = incident.weather_condition if incident.weather_condition in known_weather_conditions else "Unknown"
@@ -168,12 +281,7 @@ def run_severity_model(incident: IncidentReport) -> dict:
         "Sunrise_Sunset": solar,
     }])
 
-    for col, median_val in fill_values.items():
-        if col in raw_data.columns:
-            raw_data[col] = raw_data[col].fillna(median_val)
-
-    encoded_data = pd.get_dummies(raw_data, columns=["Weather_Condition", "Sunrise_Sunset"])
-    ready_features = encoded_data.reindex(columns=columns, fill_value=0)
+    ready_features = _encode_features(raw_data)
 
     pred_severity = int(model.predict(ready_features)[0])
     probabilities = model.predict_proba(ready_features)[0]
@@ -190,6 +298,7 @@ def run_severity_model(incident: IncidentReport) -> dict:
             f"Severity_{c}": round(float(prob) * 100, 2)
             for c, prob in zip(classes, probabilities)
         },
+        "risk_analysis": analyze_incident_risk(incident, weather, solar, probabilities, classes),
     }
 
 
@@ -801,6 +910,27 @@ def _serialize_incident(inc: Incident, include_history: bool = False) -> dict:
     if include_history:
         data["assessments"] = [_serialize_assessment(a) for a in inc.assessments]
         data["audit_logs"] = [_serialize_audit(l) for l in inc.audit_logs]
+        if latest:
+            conf = json.loads(latest.confidence_json)
+            classes_list = list(model.classes_)
+            probs = [conf.get(f"Severity_{c}", 0.0) / 100.0 for c in classes_list]
+            weather = inc.weather_condition if inc.weather_condition in known_weather_conditions else "Unknown"
+            solar = inc.sunrise_sunset if inc.sunrise_sunset in ["Day", "Night", "Unknown"] else "Unknown"
+            rep = IncidentReport(
+                month=inc.month,
+                hour=inc.hour,
+                temperature=inc.temperature,
+                humidity=inc.humidity,
+                visibility=inc.visibility,
+                wind_speed=inc.wind_speed,
+                precipitation=inc.precipitation,
+                crossing=inc.crossing,
+                junction=inc.junction,
+                traffic_signal=inc.traffic_signal,
+                weather_condition=weather,
+                sunrise_sunset=solar,
+            )
+            data["risk_analysis"] = analyze_incident_risk(rep, weather, solar, probs, classes_list)
     return data
 
 
@@ -1755,6 +1885,27 @@ def analytics_summary(
             "total_incidents": len(owned),
         })
 
+    high_sev_incidents = [
+        inc for inc in incidents
+        if inc.assessments and inc.assessments[0].predicted_severity in (3, 4)
+    ]
+    risk_trends = {
+        "high_severity_total": len(high_sev_incidents),
+        "junction_count": sum(1 for i in high_sev_incidents if i.junction),
+        "nighttime_count": sum(1 for i in high_sev_incidents if i.sunrise_sunset == "Night"),
+        "adverse_weather_count": sum(
+            1 for i in high_sev_incidents
+            if i.weather_condition not in ("Fair", "Clear", "Unknown")
+            or (i.precipitation is not None and i.precipitation > 0)
+        ),
+        "low_visibility_count": sum(
+            1 for i in high_sev_incidents if i.visibility is not None and i.visibility < 5.0
+        ),
+        "lane_blockage_count": sum(
+            1 for i in high_sev_incidents if i.lane_blockage in ("partial_lane", "full_carriageway")
+        ),
+    }
+
     return {
         "total_incidents": len(incidents),
         "active_incidents": sum(1 for i in incidents if i.status != "cleared"),
@@ -1764,6 +1915,7 @@ def analytics_summary(
         "active_users": db.query(User).filter(User.is_active.is_(True)).count(),
         "by_status": by_status,
         "by_severity": by_severity,
+        "risk_trends": risk_trends,
         "unit_utilization": {
             "total_units": len(units),
             "by_status": unit_by_status,
