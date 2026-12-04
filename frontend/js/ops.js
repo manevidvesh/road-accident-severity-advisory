@@ -1,12 +1,14 @@
 /*
  * NHAI TIEMS Workspace Operations:
- * Distinct role interfaces for Field Responder, Dispatcher, and Supervisor.
+ * Instant 1-click role switching (no login gate) for Field Responder, Dispatcher, and Supervisor.
  * Vanilla JS, XSS-safe (textContent / DOM builders only).
  */
 (function () {
   "use strict";
 
-  var TOKEN_KEY = "toc_access_token";
+  var ROLE_KEY = "toc_active_role";
+  var USER_KEY = "toc_active_user_id";
+  var REQUEST_TIMEOUT_MS = 80000;
 
   function resolveApiBase() {
     var base = (window.APP_CONFIG && window.APP_CONFIG.apiBase) || "";
@@ -21,10 +23,20 @@
   }
 
   var API_BASE = resolveApiBase();
+  var VALID_ROLES = ["dispatcher", "responder", "supervisor"];
+
+  function resolveInitialRole() {
+    var fromUrl = (new URLSearchParams(window.location.search).get("role") || "").toLowerCase();
+    if (VALID_ROLES.indexOf(fromUrl) !== -1) return fromUrl;
+    var saved = (localStorage.getItem(ROLE_KEY) || "").toLowerCase();
+    if (VALID_ROLES.indexOf(saved) !== -1) return saved;
+    return "dispatcher";
+  }
 
   var ops = {
-    token: localStorage.getItem(TOKEN_KEY) || "",
-    user: null,
+    activeRole: resolveInitialRole(),
+    activeUserId: parseInt(localStorage.getItem(USER_KEY) || "", 10) || null,
+    directory: [],
     activeView: "assess",
     incidents: [],
     units: [],
@@ -57,13 +69,19 @@
 
   function apiFetch(path, options) {
     options = options || {};
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, REQUEST_TIMEOUT_MS);
     var headers = {};
     if (options.body !== undefined) headers["Content-Type"] = "application/json";
-    if (ops.token) headers["Authorization"] = "Bearer " + ops.token;
+    if (!options.noRoleHeader) {
+      headers["X-Role"] = ops.activeRole;
+      if (ops.activeUserId) headers["X-User-Id"] = String(ops.activeUserId);
+    }
     return fetch(API_BASE + path, {
       method: options.method || "GET",
       headers: headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: ctrl.signal
     }).then(function (res) {
       return res.text().then(function (txt) {
         var data = null;
@@ -78,7 +96,15 @@
         }
         return data;
       });
-    });
+    }, function (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("The server took too long to respond. Try again in a moment.");
+      }
+      throw new Error("Can’t reach the server. If it has been idle it may still be waking up (~30–60s). Please retry.");
+    }).then(
+      function (data) { clearTimeout(timer); return data; },
+      function (err) { clearTimeout(timer); throw err; }
+    );
   }
 
   function fmtStatus(s) { return String(s || "").replace(/_/g, " "); }
@@ -90,70 +116,68 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Auth Session & Role-Specific Navigation                             */
+  /* Instant Role Switcher & Role-Specific Navigation                    */
   /* ------------------------------------------------------------------ */
 
-  function setToken(token) {
-    ops.token = token || "";
-    if (ops.token) localStorage.setItem(TOKEN_KEY, ops.token);
-    else localStorage.removeItem(TOKEN_KEY);
+  function syncActorForRole() {
+    var matches = ops.directory.filter(function (u) { return u.role === ops.activeRole; });
+    var found = matches.some(function (u) { return u.id === ops.activeUserId; });
+    if (!found) {
+      ops.activeUserId = matches.length ? matches[0].id : null;
+    }
+    if (ops.activeUserId) localStorage.setItem(USER_KEY, String(ops.activeUserId));
+    else localStorage.removeItem(USER_KEY);
+
+    var sel = $("active-actor-select");
+    if (!sel) return;
+    sel.replaceChildren();
+    matches.forEach(function (u) {
+      var shortName = String(u.full_name || "").replace(/\s*\([^)]*\)\s*$/, "");
+      sel.appendChild(el("option", { text: shortName, attrs: { value: String(u.id) } }));
+    });
+    if (ops.activeUserId) sel.value = String(ops.activeUserId);
+    show(sel, matches.length > 1);
+  }
+
+  function loadDirectory() {
+    return apiFetch("/api/roles/directory", { noRoleHeader: true })
+      .then(function (list) {
+        ops.directory = Array.isArray(list) ? list : [];
+        syncActorForRole();
+      })
+      .catch(function () {
+        ops.directory = [];
+        syncActorForRole();
+      });
+  }
+
+  function switchRole(role, preferredView) {
+    if (VALID_ROLES.indexOf(role) === -1) role = "dispatcher";
+    ops.activeRole = role;
+    localStorage.setItem(ROLE_KEY, role);
+    syncActorForRole();
+    if (preferredView) ops.activeView = preferredView;
+    applyRoleUI();
   }
 
   function applyRoleUI() {
-    var role = ops.user ? ops.user.role : "guest";
-    var pill = $("auth-user-pill");
-    var openBtn = $("open-auth-btn");
-    var outBtn = $("signout-btn");
+    var role = ops.activeRole;
     var tabAssess = $("tab-assess");
     var tabQueue = $("tab-queue");
     var tabAnalytics = $("tab-analytics");
-    var banner = $("auth-status-banner");
 
-    if (ops.user) {
-      var shortName = String(ops.user.full_name || "").replace(/\s*\([^)]*\)\s*$/, "");
-      pill.replaceChildren(
-        el("span", { className: "user-pill-name", text: shortName }),
-        el("span", { className: "role-tag", text: role })
-      );
-      show(pill, true);
-      show(openBtn, false);
-      show(outBtn, true);
-      show(banner, false);
-    } else {
-      show(pill, false);
-      show(openBtn, true);
-      show(outBtn, false);
-      banner.replaceChildren();
-      banner.appendChild(document.createTextNode("Guest preview — "));
-      var signLink = el("button", { className: "link", text: "sign in", attrs: { type: "button" } });
-      signLink.addEventListener("click", function () { openAuthModal("login"); });
-      banner.appendChild(signLink);
-      banner.appendChild(document.createTextNode(" to save incidents and manage highway response."));
-    }
+    document.querySelectorAll(".role-btn").forEach(function (btn) {
+      btn.setAttribute("aria-pressed", btn.dataset.role === role ? "true" : "false");
+    });
 
-    var wsTabs = $("ws-tabs");
-    show(wsTabs, role !== "guest");
+    show($("ws-tabs"), true);
 
-    // Distinct role tabs:
-    // - Guest: ML Preview only (tabs hidden on mobile/desktop)
-    // - Responder: Assigned Incidents only
-    // - Dispatcher: Register Incident + Command Queue
-    // - Supervisor: Operations Oversight only
     if (role === "responder") {
       show(tabAssess, false);
       show(tabQueue, true);
       tabQueue.textContent = "Assigned Incidents";
       show(tabAnalytics, false);
       switchView("queue");
-    } else if (role === "dispatcher") {
-      show(tabAssess, true);
-      tabAssess.textContent = "Register Incident";
-      show(tabQueue, true);
-      tabQueue.textContent = "Command Queue";
-      show(tabAnalytics, false);
-      if (ops.activeView === "analytics") switchView("queue");
-      else switchView(ops.activeView);
-      loadRespondersDropdown();
     } else if (role === "supervisor") {
       show(tabAssess, false);
       show(tabQueue, false);
@@ -162,10 +186,13 @@
       switchView("analytics");
     } else {
       show(tabAssess, true);
-      tabAssess.textContent = "ML Preview";
-      show(tabQueue, false);
+      tabAssess.textContent = "Register Incident";
+      show(tabQueue, true);
+      tabQueue.textContent = "Command Queue";
       show(tabAnalytics, false);
-      switchView("assess");
+      if (ops.activeView !== "assess" && ops.activeView !== "queue") ops.activeView = "assess";
+      switchView(ops.activeView);
+      loadRespondersDropdown();
     }
     syncDispatchMetaVisibility();
   }
@@ -173,13 +200,13 @@
   function syncDispatchMetaVisibility() {
     var box = $("dispatch-meta-fields");
     if (!box) return;
-    var isDispatcher = ops.user && ops.user.role === "dispatcher";
-    show(box, !!isDispatcher);
+    var isDispatcher = ops.activeRole === "dispatcher";
+    show(box, isDispatcher);
     if (isDispatcher && ops.responders.length === 0) loadRespondersDropdown();
   }
 
   function loadRespondersDropdown() {
-    if (!ops.user || (ops.user.role !== "dispatcher" && ops.user.role !== "supervisor")) return Promise.resolve([]);
+    if (ops.activeRole !== "dispatcher" && ops.activeRole !== "supervisor") return Promise.resolve([]);
     return apiFetch("/api/users/staff?role=responder")
       .then(function (list) {
         ops.responders = list || [];
@@ -197,131 +224,6 @@
       .catch(function () { return []; });
   }
 
-  var lastModalFocus = null;
-
-  function getModalFocusables() {
-    var modal = $("auth-modal");
-    if (!modal || modal.hidden) return [];
-    var all = modal.querySelectorAll("button, input, select, a[href], [tabindex]:not([tabindex='-1'])");
-    return Array.prototype.filter.call(all, function (node) {
-      return !node.disabled && node.offsetParent !== null;
-    });
-  }
-
-  function onModalKeydown(ev) {
-    var modal = $("auth-modal");
-    if (!modal || modal.hidden) return;
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      closeAuthModal();
-      return;
-    }
-    if (ev.key === "Tab") {
-      var list = getModalFocusables();
-      if (!list.length) return;
-      var first = list[0];
-      var last = list[list.length - 1];
-      if (ev.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
-        ev.preventDefault();
-        last.focus();
-      } else if (!ev.shiftKey && document.activeElement === last) {
-        ev.preventDefault();
-        first.focus();
-      }
-    }
-  }
-
-  function openAuthModal(tab) {
-    lastModalFocus = document.activeElement;
-    switchAuthTab(tab || "login");
-    showMsg($("login-msg"), "error", "");
-    showMsg($("reg-msg"), "error", "");
-    show($("auth-modal"), true);
-    var focusEl = tab === "register" ? $("reg-name") : $("login-email");
-    if (focusEl) focusEl.focus();
-  }
-
-  function closeAuthModal() {
-    show($("auth-modal"), false);
-    if (lastModalFocus && lastModalFocus.focus) {
-      lastModalFocus.focus();
-      lastModalFocus = null;
-    }
-  }
-
-  function switchAuthTab(tab) {
-    var isLogin = tab !== "register";
-    $("auth-tab-login").setAttribute("aria-selected", isLogin ? "true" : "false");
-    $("auth-tab-register").setAttribute("aria-selected", isLogin ? "false" : "true");
-    show($("login-form"), isLogin);
-    show($("register-form"), !isLogin);
-  }
-
-  function handleLogin(ev) {
-    ev.preventDefault();
-    showMsg($("login-msg"), "error", "");
-    var email = $("login-email").value.trim();
-    var password = $("login-password").value;
-    if (!email || !password) { showMsg($("login-msg"), "error", "Enter email and password."); return; }
-    var btn = $("login-submit");
-    btn.disabled = true;
-    apiFetch("/api/auth/login", { method: "POST", body: { email: email, password: password } })
-      .then(function (data) {
-        setToken(data.access_token);
-        ops.user = data.user;
-        ops.responders = [];
-        closeAuthModal();
-        applyRoleUI();
-      })
-      .catch(function (err) { showMsg($("login-msg"), "error", err.message || "Sign in failed."); })
-      .then(function () { btn.disabled = false; });
-  }
-
-  function handleRegister(ev) {
-    ev.preventDefault();
-    showMsg($("reg-msg"), "error", "");
-    var fullName = $("reg-name").value.trim();
-    var email = $("reg-email").value.trim();
-    var password = $("reg-password").value;
-    var role = $("reg-role").value;
-    if (fullName.length < 2 || !email || password.length < 6) {
-      showMsg($("reg-msg"), "error", "Enter your name, valid email, and password (min 6 characters).");
-      return;
-    }
-    var btn = $("reg-submit");
-    btn.disabled = true;
-    apiFetch("/api/auth/register", {
-      method: "POST",
-      body: { full_name: fullName, email: email, password: password, role: role }
-    })
-      .then(function (data) {
-        setToken(data.access_token);
-        ops.user = data.user;
-        ops.responders = [];
-        closeAuthModal();
-        applyRoleUI();
-      })
-      .catch(function (err) { showMsg($("reg-msg"), "error", err.message || "Registration failed."); })
-      .then(function () { btn.disabled = false; });
-  }
-
-  function signOut() {
-    setToken("");
-    ops.user = null;
-    ops.incidents = [];
-    ops.units = [];
-    ops.responders = [];
-    applyRoleUI();
-  }
-
-  function restoreSession() {
-    if (!ops.token) { applyRoleUI(); return Promise.resolve(); }
-    return apiFetch("/api/auth/me")
-      .then(function (user) { ops.user = user; })
-      .catch(function () { setToken(""); ops.user = null; })
-      .then(function () { applyRoleUI(); });
-  }
-
   function switchView(view) {
     ops.activeView = view;
     $("tab-assess").setAttribute("aria-pressed", view === "assess" ? "true" : "false");
@@ -332,7 +234,6 @@
     show($("assess-steps-bar"), view === "assess");
     show($("view-queue"), view === "queue");
     show($("view-analytics"), view === "analytics");
-    show($("auth-status-banner"), view === "assess" && !ops.user);
 
     if (view === "queue") loadQueue();
     if (view === "analytics") loadSupervisorOversight();
@@ -343,8 +244,8 @@
   /* ------------------------------------------------------------------ */
 
   function loadQueue() {
-    if (!ops.user || (ops.user.role !== "responder" && ops.user.role !== "dispatcher")) return;
-    var isResp = ops.user.role === "responder";
+    if (ops.activeRole !== "responder" && ops.activeRole !== "dispatcher") return;
+    var isResp = ops.activeRole === "responder";
     $("h-queue").textContent = isResp ? "Assigned Incidents" : "Command Queue";
     $("queue-subtitle").textContent = isResp
       ? "Verify scene conditions, report responder/unit arrival, and report roadway clearance."
@@ -469,15 +370,15 @@
     host.replaceChildren(el("p", { className: "note", text: "Loading incident…" }));
 
     var calls = [apiFetch("/api/incidents/" + id)];
-    if (ops.user.role === "dispatcher") {
+    if (ops.activeRole === "dispatcher") {
       calls.push(apiFetch("/api/units").catch(function () { return []; }));
       calls.push(loadRespondersDropdown());
     }
 
     Promise.all(calls)
       .then(function (res) {
-        if (ops.user.role === "dispatcher") ops.units = res[1] || ops.units;
-        if (ops.user.role === "responder") renderResponderDetail(res[0]);
+        if (ops.activeRole === "dispatcher") ops.units = res[1] || ops.units;
+        if (ops.activeRole === "responder") renderResponderDetail(res[0]);
         else renderDispatcherDetail(res[0]);
       })
       .catch(function (err) {
@@ -836,7 +737,7 @@
   /* ------------------------------------------------------------------ */
 
   function loadSupervisorOversight() {
-    if (!ops.user || ops.user.role !== "supervisor") return;
+    if (ops.activeRole !== "supervisor") return;
     show($("analytics-detail"), false);
     show($("analytics-content"), true);
     showMsg($("analytics-msg"), "loading", "Loading oversight data…");
@@ -994,8 +895,43 @@
     });
     host.appendChild(uGrid);
 
-    // 5. Stakeholder User Account Governance (Deactivation, no physical deletion)
-    host.appendChild(el("h2", { text: "Stakeholder Access & Deactivation" }));
+    // 5. Stakeholder User Account Governance (Create, Role Switch, Deactivation)
+    host.appendChild(el("h2", { text: "Stakeholder Access & Accounts" }));
+    var addUserCard = el("div", { className: "chosen", attrs: { style: "margin-bottom: 12px;" } });
+    addUserCard.appendChild(el("div", { className: "chosen-label", text: "Add Stakeholder Account" }));
+    var newNameEl = el("input", { attrs: { type: "text", id: "new-staff-name", placeholder: "Full name (e.g. Priya Sharma)" } });
+    var newEmailEl = el("input", { attrs: { type: "email", id: "new-staff-email", placeholder: "Email (e.g. priya@toc.gov)" } });
+    var newRoleEl = el("select", { attrs: { id: "new-staff-role" } });
+    [["responder", "Field Responder"], ["dispatcher", "TOC Dispatcher"], ["supervisor", "TOC Supervisor"]].forEach(function (pair) {
+      newRoleEl.appendChild(el("option", { text: pair[1], attrs: { value: pair[0] } }));
+    });
+    var addUserBtn = el("button", { className: "btn primary small", text: "Add Staff Member", attrs: { type: "button", style: "margin-top: 8px;" } });
+    addUserBtn.addEventListener("click", function () {
+      var fullName = newNameEl.value.trim();
+      var email = newEmailEl.value.trim();
+      if (fullName.length < 2 || !email) {
+        showMsg($("analytics-msg"), "error", "Enter a valid name and email address.");
+        return;
+      }
+      addUserBtn.disabled = true;
+      apiFetch("/api/users", {
+        method: "POST",
+        body: { full_name: fullName, email: email, role: newRoleEl.value }
+      })
+        .then(function () { return loadDirectory(); })
+        .then(function () { loadSupervisorOversight(); })
+        .catch(function (err) { showMsg($("analytics-msg"), "error", err.message); addUserBtn.disabled = false; });
+    });
+    addUserCard.appendChild(el("div", { className: "grid-2", attrs: { style: "margin-top: 8px;" } }, [
+      el("div", { className: "field" }, [el("label", { text: "Full name", attrs: { "for": "new-staff-name" } }), newNameEl]),
+      el("div", { className: "field" }, [el("label", { text: "Email", attrs: { "for": "new-staff-email" } }), newEmailEl])
+    ]));
+    addUserCard.appendChild(el("div", { className: "field", attrs: { style: "margin-bottom: 6px;" } }, [
+      el("label", { text: "Role", attrs: { "for": "new-staff-role" } }), newRoleEl
+    ]));
+    addUserCard.appendChild(addUserBtn);
+    host.appendChild(addUserCard);
+
     var usrList = el("div", { className: "user-list" });
     users.forEach(function (u) {
       var roleSel = el("select", { attrs: { "aria-label": "Role for " + u.full_name } });
@@ -1005,6 +941,7 @@
       roleSel.value = u.role;
       roleSel.addEventListener("change", function () {
         apiFetch("/api/users/" + u.id, { method: "PATCH", body: { role: roleSel.value } })
+          .then(function () { return loadDirectory(); })
           .then(function () { loadSupervisorOversight(); })
           .catch(function (err) { showMsg($("analytics-msg"), "error", err.message); });
       });
@@ -1016,6 +953,7 @@
       });
       actBtn.addEventListener("click", function () {
         apiFetch("/api/users/" + u.id, { method: "PATCH", body: { is_active: !u.is_active } })
+          .then(function () { return loadDirectory(); })
           .then(function () { loadSupervisorOversight(); })
           .catch(function (err) { showMsg($("analytics-msg"), "error", err.message); });
       });
@@ -1177,6 +1115,29 @@
     ovSec.appendChild(ovMsg);
     host.appendChild(ovSec);
 
+    var delSec = el("div", { className: "detail-section" });
+    delSec.appendChild(el("h3", { text: "Remove Incident Record (Supervisor CRUD)" }));
+    delSec.appendChild(el("p", {
+      className: "hint",
+      text: "Permanently deletes this incident, its assessments, and audit trail, and returns any assigned units to standby."
+    }));
+    var delMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
+    var delBtn = el("button", {
+      className: "btn small danger",
+      text: "Delete Incident",
+      attrs: { type: "button", style: "margin-top: 10px;" }
+    });
+    delBtn.addEventListener("click", function () {
+      if (!window.confirm("Permanently delete " + inc.reference_code + " and release any assigned response units?")) return;
+      delBtn.disabled = true;
+      apiFetch("/api/incidents/" + inc.id, { method: "DELETE" })
+        .then(function () { loadSupervisorOversight(); })
+        .catch(function (err) { showMsg(delMsg, "error", err.message); delBtn.disabled = false; });
+    });
+    delSec.appendChild(delBtn);
+    delSec.appendChild(delMsg);
+    host.appendChild(delSec);
+
     renderAuditTimeline(host, inc);
   }
 
@@ -1185,11 +1146,10 @@
   /* ------------------------------------------------------------------ */
 
   window.WorkspaceOps = {
-    isAuthenticated: function () { return !!ops.user; },
     onEnterReview: syncDispatchMetaVisibility,
     submitAssessment: function (payload, context) {
-      if (!ops.user || ops.user.role !== "dispatcher") {
-        return apiFetch("/predict", { method: "POST", body: payload }).then(function (data) {
+      if (ops.activeRole !== "dispatcher") {
+        return apiFetch("/predict", { method: "POST", body: payload, noRoleHeader: true }).then(function (data) {
           return { persisted: false, prediction: data, incident: null };
         });
       }
@@ -1207,9 +1167,9 @@
         return { persisted: true, prediction: inc.latest_assessment, incident: inc };
       });
     },
-    openAuthModal: openAuthModal,
     openIncidentDetail: function (id) { switchView("queue"); openIncidentDetail(id); },
-    switchView: switchView
+    switchView: switchView,
+    switchRole: switchRole
   };
 
   /* ------------------------------------------------------------------ */
@@ -1221,24 +1181,19 @@
     $("tab-queue").addEventListener("click", function () { switchView("queue"); });
     $("tab-analytics").addEventListener("click", function () { switchView("analytics"); });
 
-    $("open-auth-btn").addEventListener("click", function () { openAuthModal("login"); });
-    $("close-auth-btn").addEventListener("click", closeAuthModal);
-    $("auth-modal").addEventListener("click", function (ev) {
-      if (ev.target === $("auth-modal")) closeAuthModal();
+    document.querySelectorAll(".role-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () { switchRole(btn.dataset.role); });
     });
-    document.addEventListener("keydown", onModalKeydown);
-    $("signout-btn").addEventListener("click", signOut);
-    $("auth-tab-login").addEventListener("click", function () { switchAuthTab("login"); });
-    $("auth-tab-register").addEventListener("click", function () { switchAuthTab("register"); });
-    $("login-form").addEventListener("submit", handleLogin);
-    $("register-form").addEventListener("submit", handleRegister);
 
-    document.querySelectorAll(".demo-fill").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        $("login-email").value = btn.dataset.email;
-        $("login-password").value = "TocDemo@2026";
+    var actorSel = $("active-actor-select");
+    if (actorSel) {
+      actorSel.addEventListener("change", function () {
+        ops.activeUserId = parseInt(actorSel.value, 10) || null;
+        if (ops.activeUserId) localStorage.setItem(USER_KEY, String(ops.activeUserId));
+        if (ops.activeView === "queue") loadQueue();
+        if (ops.activeView === "analytics") loadSupervisorOversight();
       });
-    });
+    }
 
     $("queue-refresh-btn").addEventListener("click", loadQueue);
     $("filter-q").addEventListener("input", loadQueue);
@@ -1249,7 +1204,7 @@
     $("sup-refresh-btn").addEventListener("click", loadSupervisorOversight);
     $("sup-detail-back-btn").addEventListener("click", loadSupervisorOversight);
 
-    restoreSession();
+    loadDirectory().then(function () { applyRoleUI(); });
   }
 
   init();

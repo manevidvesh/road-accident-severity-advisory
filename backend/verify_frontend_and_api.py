@@ -33,7 +33,7 @@ def test_all():
         assert res_root.status_code == 200 and "system" in res_root.json()
         print("PASS: /health (MySQL connected) and / root API metadata verified")
 
-        # 2. Frontend files check
+        # 2. Frontend files check (no login modal / sign-in gate)
         for fpath in [
             "frontend/index.html",
             "frontend/workspace.html",
@@ -44,7 +44,9 @@ def test_all():
             "frontend/js/app.js",
         ]:
             assert (ROOT_DIR / fpath).exists(), f"Missing frontend file: {fpath}"
-        print("PASS: All frontend files present")
+        ws_html = (ROOT_DIR / "frontend/workspace.html").read_text(encoding="utf-8")
+        assert "role-switcher" in ws_html and "auth-modal" not in ws_html and "open-auth-btn" not in ws_html
+        print("PASS: All frontend files present (role switcher active, sign-in modal removed)")
 
         # 3. ML preservation (/auto-populate + /predict)
         auto_res = client.post("/auto-populate", json={
@@ -76,38 +78,38 @@ def test_all():
         assert any("Junction" in f["factor"] for f in pred_json["risk_analysis"]["active_factors"])
         print("PASS: Existing ML /auto-populate and /predict (with risk_analysis) verified")
 
-        # 4. Auth & RBAC setup
+        # 4. Role directory & header-based RBAC setup (no login endpoints)
         assert client.get("/api/incidents").status_code == 401
-        assert client.post("/api/auth/register", json={
-            "full_name": "Bad Admin",
-            "email": "bad@toc.gov",
-            "password": "Password123",
-            "role": "supervisor",
-        }).status_code == 403
+        assert client.get("/api/incidents", headers={"X-Role": "invalid_role"}).status_code == 422
 
-        reg_resp = client.post("/api/auth/register", json={
-            "full_name": "Vikram Rao",
-            "email": "vikram.responder@toc.gov",
-            "password": "Password123",
+        dir_res = client.get("/api/roles/directory")
+        assert dir_res.status_code == 200
+        directory = dir_res.json()
+        responders = [u for u in directory if u["role"] == "responder"]
+        assert len(responders) >= 2
+        resp1_id = responders[0]["id"]
+        resp2_id = responders[1]["id"]
+
+        resp1_headers = {"X-Role": "responder", "X-User-Id": str(resp1_id)}
+        resp2_headers = {"X-Role": "responder", "X-User-Id": str(resp2_id)}
+        disp_headers = {"X-Role": "dispatcher"}
+        sup_headers = {"X-Role": "supervisor"}
+
+        # Only Supervisor can create new staff users via POST /api/users
+        assert client.post("/api/users", json={
+            "full_name": "Unauthorized Staff",
+            "email": "unauth@toc.gov",
             "role": "responder",
-        })
-        assert reg_resp.status_code == 201
-        resp2_id = reg_resp.json()["user"]["id"]
-        resp2_headers = {"Authorization": f"Bearer {reg_resp.json()['access_token']}"}
+        }, headers=disp_headers).status_code == 403
 
-        resp1_login = client.post("/api/auth/login", json={"email": "responder@toc.gov", "password": "TocDemo@2026"})
-        assert resp1_login.status_code == 200
-        resp1_id = resp1_login.json()["user"]["id"]
-        resp1_headers = {"Authorization": f"Bearer {resp1_login.json()['access_token']}"}
-
-        disp_login = client.post("/api/auth/login", json={"email": "dispatcher@toc.gov", "password": "TocDemo@2026"})
-        assert disp_login.status_code == 200
-        disp_headers = {"Authorization": f"Bearer {disp_login.json()['access_token']}"}
-
-        sup_login = client.post("/api/auth/login", json={"email": "supervisor@toc.gov", "password": "TocDemo@2026"})
-        assert sup_login.status_code == 200
-        sup_headers = {"Authorization": f"Bearer {sup_login.json()['access_token']}"}
-        print("PASS: Auth, registration, and demo accounts verified")
+        create_staff_res = client.post("/api/users", json={
+            "full_name": "Priya Sharma",
+            "email": "priya.responder@toc.gov",
+            "role": "responder",
+        }, headers=sup_headers)
+        assert create_staff_res.status_code == 201
+        staff3_id = create_staff_res.json()["id"]
+        print("PASS: Role directory, header RBAC, and Supervisor staff creation verified")
 
         # 5. Dispatcher registers incident; Responder & Supervisor blocked from routine registration
         create_payload = dict(pred_payload, **{
@@ -296,8 +298,9 @@ def test_all():
         assert all(u["assignment_status"] in ("released", "reassigned") for u in force_close.json()["unit_assignments"])
         print("PASS: Atomic unit reassignment and protected supervisor closure verified")
 
-        # 11. Incident deletion blocked + Supervisor analytics & audit logs + user deactivation
-        assert client.delete(f"/api/incidents/{inc_id}", headers=sup_headers).status_code == 403
+        # 11. Supervisor analytics & audit logs + user deactivation + Supervisor DELETE (full CRUD)
+        assert client.delete(f"/api/incidents/{inc_id}", headers=resp1_headers).status_code == 403
+        assert client.delete(f"/api/incidents/{inc_id}", headers=disp_headers).status_code == 403
         assert client.get("/api/analytics/summary", headers=disp_headers).status_code == 403
 
         ana = client.get("/api/analytics/summary", headers=sup_headers)
@@ -310,9 +313,25 @@ def test_all():
         audits = client.get("/api/audit-logs?overrides_only=true", headers=sup_headers)
         assert audits.status_code == 200 and len(audits.json()) >= 2
 
-        deact = client.patch(f"/api/users/{resp2_id}", json={"is_active": False}, headers=sup_headers)
+        deact = client.patch(f"/api/users/{staff3_id}", json={"is_active": False}, headers=sup_headers)
         assert deact.status_code == 200 and deact.json()["is_active"] is False
-        print("PASS: Immutable audit logs, Supervisor analytics, and user deactivation verified")
+
+        # Create a 3rd incident with an active unit, then delete via Supervisor to confirm unit release + cascade
+        c3_res = client.post("/api/incidents", json=create_payload, headers=disp_headers)
+        assert c3_res.status_code == 201
+        inc3_id = c3_res.json()["id"]
+        assert client.post(
+            f"/api/incidents/{inc3_id}/units",
+            json={"unit_ids": [hsv["id"]], "dispatch_immediately": True},
+            headers=disp_headers,
+        ).status_code == 200
+
+        del3 = client.delete(f"/api/incidents/{inc3_id}", headers=sup_headers)
+        assert del3.status_code == 200 and del3.json()["deleted"] is True
+        assert client.get(f"/api/incidents/{inc3_id}", headers=sup_headers).status_code == 404
+        units_post_del = client.get("/api/units", headers=sup_headers).json()
+        assert next(u for u in units_post_del if u["id"] == hsv["id"])["operational_status"] == "standby"
+        print("PASS: Supervisor analytics, audit logs, user deactivation, and incident DELETE verified")
 
     Base.metadata.drop_all(bind=engine)
     engine.dispose()

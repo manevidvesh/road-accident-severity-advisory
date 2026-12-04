@@ -615,43 +615,59 @@ input[aria-invalid="true"] { border-color: var(--bad); }
   box-shadow: 0 1px 4px rgba(2, 8, 38, 0.06);
 }
 
-.auth-bar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap; }
-.auth-bar .btn { white-space: nowrap; }
-.user-pill {
+.role-bar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; white-space: nowrap; }
+.role-switcher {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  white-space: nowrap;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-pill);
-  padding: 5px 6px 5px 12px;
-}
-.user-pill-name {
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.role-tag {
-  font-size: 0.6875rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 3px 9px;
-  border-radius: var(--radius-pill);
+  gap: 2px;
   background: var(--surface-alt);
-  color: var(--primary);
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+}
+.role-btn {
+  font: inherit;
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  font-weight: 700;
   white-space: nowrap;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  padding: 5px 11px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.role-btn:hover { color: var(--ink); }
+.role-btn[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--primary-ink);
+}
+.actor-select {
+  min-height: 32px !important;
+  height: 32px;
+  padding: 4px 10px !important;
+  font-size: 0.75rem !important;
+  width: auto !important;
+  max-width: 170px;
+  border-radius: var(--radius-pill) !important;
+}
+.btn.danger {
+  color: var(--bad);
+  border-color: rgba(185, 43, 32, 0.35);
+  background: var(--surface);
+}
+.btn.danger:hover:not(:disabled) {
+  background: rgba(185, 43, 32, 0.08);
+  border-color: var(--bad);
 }
 
 @media (max-width: 920px) {
   .top-inner { flex-wrap: wrap; padding-top: 10px; padding-bottom: 10px; gap: 10px; }
   .ws-tabs { order: 3; width: 100%; justify-content: center; }
   .ws-tab { flex: 1; text-align: center; }
+  .role-bar { flex-wrap: wrap; }
 }
 
 @media (max-width: 640px) {
@@ -660,83 +676,10 @@ input[aria-invalid="true"] { border-color: var(--bad); }
   .brand-sep, .link-back { font-size: 0.8125rem; }
 }
 
-.guest-note {
-  margin: 16px 0 0;
-  padding: 0 0 12px;
-  border-bottom: 1px solid var(--line);
-  font-size: 0.875rem;
-  color: var(--muted);
-}
-
 .when-grid .field { margin-bottom: 0; }
 .when-help { margin-top: 6px; margin-bottom: 20px; }
 
 .banner[data-kind="ok"] { border-left-color: var(--ok); }
-
-/* Modal */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(2, 8, 38, 0.45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  z-index: 100;
-}
-.modal-card {
-  width: 100%;
-  max-width: 460px;
-  max-height: 92vh;
-  overflow-y: auto;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  padding: 24px;
-  box-shadow: 0 18px 40px rgba(2, 8, 38, 0.18);
-}
-.modal-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-}
-.auth-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  background: var(--surface-alt);
-  padding: 4px;
-  border-radius: var(--radius-pill);
-  margin-bottom: 20px;
-}
-.auth-tab {
-  font: inherit;
-  font-family: var(--font-heading);
-  font-size: 0.875rem;
-  font-weight: 700;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-.auth-tab[aria-selected="true"] {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 2px 6px rgba(2, 8, 38, 0.06);
-}
-
-.demo-box {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 12px 14px;
-  margin-top: 8px;
-}
-.demo-title { font-size: 0.75rem; color: var(--muted); margin-bottom: 8px; }
-.demo-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* Queue */
 .queue-header {

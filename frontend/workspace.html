@@ -20,15 +20,18 @@
       <span class="brand-sep" aria-hidden="true">·</span>
       <span class="brand">Incident severity advisory</span>
     </div>
-    <nav aria-label="Workspace views" class="ws-tabs" id="ws-tabs" hidden>
-      <button type="button" class="ws-tab" id="tab-assess" aria-pressed="true">Assessment</button>
+    <nav aria-label="Workspace views" class="ws-tabs" id="ws-tabs">
+      <button type="button" class="ws-tab" id="tab-assess" aria-pressed="true">Register Incident</button>
       <button type="button" class="ws-tab" id="tab-queue" aria-pressed="false">Command Queue</button>
-      <button type="button" class="ws-tab" id="tab-analytics" aria-pressed="false" hidden>Analytics</button>
+      <button type="button" class="ws-tab" id="tab-analytics" aria-pressed="false" hidden>Operations Oversight</button>
     </nav>
-    <div class="auth-bar" id="auth-bar">
-      <span id="auth-user-pill" class="user-pill" hidden></span>
-      <button type="button" id="open-auth-btn" class="btn small primary">Sign in</button>
-      <button type="button" id="signout-btn" class="btn small" hidden>Sign out</button>
+    <div class="role-bar" id="role-bar">
+      <div class="role-switcher" role="group" aria-label="Switch stakeholder role">
+        <button type="button" class="role-btn" data-role="dispatcher" aria-pressed="true">Dispatcher</button>
+        <button type="button" class="role-btn" data-role="responder" aria-pressed="false">Responder</button>
+        <button type="button" class="role-btn" data-role="supervisor" aria-pressed="false">Supervisor</button>
+      </div>
+      <select id="active-actor-select" class="actor-select" aria-label="Active stakeholder profile" hidden></select>
     </div>
   </div>
   <div class="top-sub" id="assess-steps-bar">
@@ -43,8 +46,6 @@
 </header>
 
 <main class="wrap" id="main-wrap">
-
-  <p id="auth-status-banner" class="guest-note" hidden></p>
 
   <div id="view-assess">
 
@@ -306,70 +307,6 @@
     </div>
   </section>
 </main>
-
-<!-- Auth Modal (Sign In & Register) -->
-<div id="auth-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" hidden>
-  <div class="modal-card">
-    <div class="modal-head">
-      <h2 id="auth-modal-title" style="margin: 0; font-size: 1.125rem; text-transform: none; letter-spacing: -0.01em; color: var(--ink);">TOC Stakeholder Access</h2>
-      <button type="button" id="close-auth-btn" class="btn small" aria-label="Close sign in dialog">Close</button>
-    </div>
-
-    <div class="auth-tabs" role="tablist">
-      <button type="button" class="auth-tab" id="auth-tab-login" role="tab" aria-selected="true">Sign in</button>
-      <button type="button" class="auth-tab" id="auth-tab-register" role="tab" aria-selected="false">Register</button>
-    </div>
-
-    <form id="login-form" novalidate>
-      <div class="field">
-        <label for="login-email">Email</label>
-        <input id="login-email" type="email" autocomplete="email" required placeholder="dispatcher@toc.gov">
-      </div>
-      <div class="field">
-        <label for="login-password">Password</label>
-        <input id="login-password" type="password" autocomplete="current-password" required placeholder="••••••••">
-      </div>
-      <div class="demo-box">
-        <div class="demo-title">Quick-fill demo stakeholder accounts (password: <code>TocDemo@2026</code>)</div>
-        <div class="demo-btns">
-          <button type="button" class="btn small demo-fill" data-email="responder@toc.gov">Responder</button>
-          <button type="button" class="btn small demo-fill" data-email="dispatcher@toc.gov">Dispatcher</button>
-          <button type="button" class="btn small demo-fill" data-email="supervisor@toc.gov">Supervisor</button>
-        </div>
-      </div>
-      <div id="login-msg" class="msg" role="alert" hidden></div>
-      <div class="actions" style="margin-top: 20px;">
-        <button type="submit" id="login-submit" class="btn primary">Sign in</button>
-      </div>
-    </form>
-
-    <form id="register-form" novalidate hidden>
-      <div class="field">
-        <label for="reg-name">Full name</label>
-        <input id="reg-name" type="text" autocomplete="name" required placeholder="e.g. Priya Sharma">
-      </div>
-      <div class="field">
-        <label for="reg-email">Email</label>
-        <input id="reg-email" type="email" autocomplete="email" required placeholder="name@agency.gov">
-      </div>
-      <div class="field">
-        <label for="reg-password">Password (min 6 characters)</label>
-        <input id="reg-password" type="password" autocomplete="new-password" required minlength="6">
-      </div>
-      <div class="field">
-        <label for="reg-role">Stakeholder role</label>
-        <select id="reg-role">
-          <option value="responder">Field Responder (log incidents & notes)</option>
-          <option value="dispatcher">TOC Dispatcher (assess, assign & update status)</option>
-        </select>
-      </div>
-      <div id="reg-msg" class="msg" role="alert" hidden></div>
-      <div class="actions" style="margin-top: 20px;">
-        <button type="submit" id="reg-submit" class="btn primary">Create account</button>
-      </div>
-    </form>
-  </div>
-</div>
 
 <footer class="wrap foot">
   <div style="display: flex; justify-content: flex-end; margin-bottom: 8px;">

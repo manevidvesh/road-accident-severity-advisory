@@ -37,7 +37,6 @@
   var SLOW_HINT_MS = 6000;       // show the "server may be waking up" hint after this
   var REQUEST_TIMEOUT_MS = 80000; // free hosts can take ~1 minute to wake
   var GEOCODE_MIN_GAP_MS = 1100;  // Nominatim usage policy: at most 1 request per second
-  var LEGACY_WINDOW_MS = 6 * 24 * 3600 * 1000; // old backend only had ~7 days of data
 
   // Backend validation ranges (from the IncidentReport model in main.py).
   var ENV_FIELDS = [
@@ -77,7 +76,7 @@
       loc: null,            // { lat, lon, label, source }
       date: "", time: "",
       env: null,            // key -> { value, status, source, original, invalid }
-      meta: null,           // { timezone, messages, legacy, overall }
+      meta: null,           // { timezone, messages, overall }
       retrievedKey: null,   // lat|lon|date|time of the data in `env`
       road: { crossing: null, junction: null, traffic_signal: null },
       result: null,
@@ -443,7 +442,7 @@
     ENV_FIELDS.forEach(function (f) { state.env[f.key] = makeItem(null, "unavailable", ""); });
     CATEGORICAL.forEach(function (c) { state.env[c.key] = makeItem("Unknown", "unavailable", ""); });
     state.meta = { timezone: "", messages: ["Weather could not be retrieved. Values are unavailable unless you enter them under Advanced manual input."],
-                   legacy: false, overall: "unavailable" };
+                   overall: "unavailable" };
     state.retrievedKey = null;
   }
 
@@ -476,36 +475,18 @@
     }
 
     var messages = Array.isArray(data.messages) ? data.messages.filter(function (m) { return typeof m === "string"; }) : [];
-    var status = (data.field_status && typeof data.field_status === "object") ? data.field_status : null;
-    var legacy = false, hideWeather = false;
-
-    if (!status) {
-      legacy = true;
-      status = {};
-      var metricsSrc = String(sources.environmental_metrics || "");
-      var solarSrc = String(sources.solar_phase || "");
-      var resolved = Date.parse(prov.resolved_timestamp || "");
-      var outside = isFinite(resolved) && Math.abs(resolved - Date.now()) > LEGACY_WINDOW_MS;
-      var offline = /^Fallback/i.test(metricsSrc);
-      hideWeather = outside;
-      ENV_FIELDS.forEach(function (f) { status[f.key] = outside ? "unavailable" : (offline ? "imputed" : "retrieved"); });
-      status.weather_condition = (outside || offline) ? "unavailable" : "retrieved";
-      status.sunrise_sunset = (!outside && /^Calculated \(Daily Solar/i.test(solarSrc)) ? "retrieved" : "unavailable";
-      if (outside) messages.push("This server can only retrieve weather for roughly the past week, so values for this date are not shown. Enter conditions manually if you have them.");
-      else if (offline) messages.push("The weather service could not be reached; values are placeholders, not observations.");
-      else messages.push("This server version does not report which values were imputed, so every value is shown as retrieved.");
-    }
+    var status = (data.field_status && typeof data.field_status === "object") ? data.field_status : {};
 
     var env = {};
     ENV_FIELDS.forEach(function (f) {
       var s = status[f.key], v = p[f.key], src = sources.environmental_metrics || "";
-      if (hideWeather || s === "unavailable") env[f.key] = makeItem(null, "unavailable", "");
+      if (s === "unavailable") env[f.key] = makeItem(null, "unavailable", "");
       else if (s === "retrieved" && isNum(v)) env[f.key] = makeItem(v, "retrieved", src);
       else if (s === "imputed") env[f.key] = makeItem(isNum(v) ? v : null, "imputed", "");
       else env[f.key] = makeItem(null, "unavailable", "");
     });
     var w = p.weather_condition, sp = p.sunrise_sunset;
-    env.weather_condition = (status.weather_condition === "retrieved" && typeof w === "string" && w && !hideWeather)
+    env.weather_condition = (status.weather_condition === "retrieved" && typeof w === "string" && w)
       ? makeItem(w, "retrieved", sources.weather_condition || "") : makeItem("Unknown", "unavailable", "");
     env.sunrise_sunset = (status.sunrise_sunset === "retrieved" && SOLAR_OPTIONS.indexOf(sp) !== -1 && sp !== "Unknown")
       ? makeItem(sp, "retrieved", sources.solar_phase || "") : makeItem("Unknown", "unavailable", "");
@@ -514,7 +495,7 @@
     var got = all.filter(function (k) { return env[k].status === "retrieved"; }).length;
     var overall = got === all.length ? "complete" : (got === 0 ? "none" : "partial");
 
-    return { env: env, meta: { timezone: String(prov.resolved_timezone || ""), messages: messages, legacy: legacy, overall: overall } };
+    return { env: env, meta: { timezone: String(prov.resolved_timezone || ""), messages: messages, overall: overall } };
   }
 
   /* ------------------------------------------------------------------ */
@@ -981,7 +962,7 @@
       } else {
         savedBanner.dataset.kind = "partial";
         savedBanner.appendChild(el("p", {
-          text: "Guest preview only — not saved to the Command Queue. Sign in to persist and dispatch incidents."
+          text: "Preview only — switch to the Dispatcher role to save incidents to the Command Queue."
         }));
         show(savedBanner, true);
         show(viewSavedBtn, false);

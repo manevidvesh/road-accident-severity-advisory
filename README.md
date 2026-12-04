@@ -49,18 +49,16 @@ python -m http.server 5500
 
 ---
 
-## 🗄️ Database & Stakeholder Roles
+## 🗄️ Database & Stakeholder Roles (No Login Screen)
 * **Normalized MySQL Schema (`backend/db.py`, `backend/models.py`):** Configured for MySQL 8.0 via SQLAlchemy + PyMySQL (`DATABASE_URL` in `backend/.env`), with `roles`, `users`, `incidents`, `severity_assessments`, `incident_audit_logs`, `response_units`, and `unit_assignments`.
-* **Authentication & RBAC (`backend/auth.py`):** Salted `scrypt` password hashing, HS256 bearer tokens, and three stakeholder roles (`responder`, `dispatcher`, `supervisor`).
-* **Demo Accounts (seeded on startup, password `TocDemo@2026`):** `responder@toc.gov`, `dispatcher@toc.gov`, `supervisor@toc.gov`.
+* **Instant Role Switcher & Server-Side RBAC (`backend/auth.py`):** No sign-in/password gate—users switch between `dispatcher`, `responder`, and `supervisor` directly from the workspace header (`X-Role` / `X-User-Id` headers validated against MySQL `roles` & `users`).
+* **Full CRUD Support:** Responders verify and update scenes; Dispatchers create incidents, assign units, and close cleared incidents; Supervisors oversee analytics, manage staff accounts, run audited overrides, and can permanently delete incident records (`DELETE /api/incidents/{id}`).
 
 ---
 
-## 🌐 Public Tunneling (ngrok)
-To expose the local API to a public HTTPS URL:
-```bash
-ngrok http 8000
-```
+## 🌐 Deployed Public Access Links
+* **Frontend (Vercel):** `https://road-accident-severity-advisory.vercel.app`
+* **Backend API (Render):** `https://road-accident-severity-advisory.onrender.com` (`/docs`, `/health`)
 
 ---
 

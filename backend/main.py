@@ -30,12 +30,10 @@ from models import (
     utcnow,
 )
 from auth import (
-    create_access_token,
+    NO_LOGIN_PASSWORD_MARKER,
     get_current_user,
-    hash_password,
     require_roles,
     seed_initial_data,
-    verify_password,
 )
 
 
@@ -540,19 +538,13 @@ def auto_populate_incident_data(query: LocationQuery):
 
 
 # =====================================================================
-# AUTHENTICATION & STAKEHOLDER ROLE MANAGEMENT
+# STAKEHOLDER ROLE DIRECTORY & ACCOUNT GOVERNANCE (NO LOGIN GATE)
 # =====================================================================
 
-class RegisterRequest(BaseModel):
+class UserCreateRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=120)
     email: str = Field(..., min_length=5, max_length=180, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-    password: str = Field(..., min_length=6, max_length=128)
-    role: str = Field(default="responder", description="responder or dispatcher")
-
-
-class LoginRequest(BaseModel):
-    email: str = Field(..., min_length=5, max_length=180)
-    password: str = Field(..., min_length=1, max_length=128)
+    role: str = Field(default="responder", description="responder, dispatcher, or supervisor")
 
 
 class UserUpdateRequest(BaseModel):
@@ -572,60 +564,26 @@ def _serialize_user(user: User) -> dict:
     }
 
 
-@app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
-def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
-    requested_role = payload.role.strip().lower()
-    if requested_role == "supervisor":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Supervisor accounts must be provisioned by an existing supervisor.",
-        )
-    if requested_role not in ("responder", "dispatcher"):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Role must be 'responder' or 'dispatcher'.",
-        )
-
-    email_norm = payload.email.strip().lower()
-    if db.query(User).filter(User.email == email_norm).first():
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists.")
-
-    role_obj = db.query(Role).filter(Role.name == requested_role).first()
-    if not role_obj:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Role catalog not initialized.")
-
-    user = User(
-        full_name=payload.full_name.strip(),
-        email=email_norm,
-        password_hash=hash_password(payload.password),
-        role_id=role_obj.id,
-        is_active=True,
+@app.get("/api/roles/directory")
+def get_role_directory(db: Session = Depends(get_db)):
+    """List active stakeholder profiles by role for instant 1-click role switching."""
+    users = (
+        db.query(User)
+        .join(Role)
+        .options(joinedload(User.role))
+        .filter(User.is_active.is_(True))
+        .order_by(User.id.asc())
+        .all()
     )
-    db.add(user)
-    db.commit()
-    db.refresh(user)
-    user = db.query(User).options(joinedload(User.role)).filter(User.id == user.id).first()
-
-    token = create_access_token(user.id, user.role.name)
-    return {"access_token": token, "token_type": "bearer", "user": _serialize_user(user)}
-
-
-@app.post("/api/auth/login")
-def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
-    email_norm = payload.email.strip().lower()
-    user = db.query(User).options(joinedload(User.role)).filter(User.email == email_norm).first()
-    if not user or not verify_password(payload.password, user.password_hash):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
-    if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account has been deactivated.")
-
-    token = create_access_token(user.id, user.role.name)
-    return {"access_token": token, "token_type": "bearer", "user": _serialize_user(user)}
-
-
-@app.get("/api/auth/me")
-def get_me(current_user: User = Depends(get_current_user)):
-    return _serialize_user(current_user)
+    return [
+        {
+            "id": u.id,
+            "full_name": u.full_name,
+            "role": u.role.name if u.role else "responder",
+            "role_description": u.role.description if u.role else "",
+        }
+        for u in users
+    ]
 
 
 @app.get("/api/users/staff")
@@ -653,6 +611,35 @@ def list_all_users(
 ):
     users = db.query(User).options(joinedload(User.role)).order_by(User.id.asc()).all()
     return [_serialize_user(u) for u in users]
+
+
+@app.post("/api/users", status_code=status.HTTP_201_CREATED)
+def create_user_account(
+    payload: UserCreateRequest,
+    _supervisor: User = Depends(require_roles("supervisor")),
+    db: Session = Depends(get_db),
+):
+    role_name = payload.role.strip().lower()
+    role_obj = db.query(Role).filter(Role.name == role_name).first()
+    if not role_obj:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid role name.")
+
+    email_norm = payload.email.strip().lower()
+    if db.query(User).filter(User.email == email_norm).first():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account with this email already exists.")
+
+    user = User(
+        full_name=payload.full_name.strip(),
+        email=email_norm,
+        password_hash=NO_LOGIN_PASSWORD_MARKER,
+        role_id=role_obj.id,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    user = db.query(User).options(joinedload(User.role)).filter(User.id == user.id).first()
+    return _serialize_user(user)
 
 
 @app.patch("/api/users/{user_id}")
@@ -1409,14 +1396,60 @@ def update_incident_by_dispatcher(
 
 
 @app.delete("/api/incidents/{incident_id}")
-def delete_incident_blocked(
+def delete_incident_by_supervisor(
     incident_id: int,
-    _current_user: User = Depends(get_current_user),
+    _supervisor: User = Depends(require_roles("supervisor")),
+    db: Session = Depends(get_db),
 ):
-    raise HTTPException(
-        status_code=status.HTTP_403_FORBIDDEN,
-        detail="Incident deletion is disabled to preserve operational and audit history.",
-    )
+    try:
+        inc = db.query(Incident).filter(Incident.id == incident_id).with_for_update().first()
+        if not inc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident record not found.")
+
+        ref_code = inc.reference_code
+        assignments = (
+            db.query(UnitAssignment)
+            .filter(UnitAssignment.incident_id == inc.id)
+            .with_for_update()
+            .all()
+        )
+        unit_ids = sorted({ua.unit_id for ua in assignments})
+        locked_units = []
+        if unit_ids:
+            locked_units = (
+                db.query(ResponseUnit)
+                .filter(ResponseUnit.id.in_(unit_ids))
+                .order_by(ResponseUnit.id.asc())
+                .with_for_update()
+                .all()
+            )
+
+        for ua in assignments:
+            db.delete(ua)
+        db.flush()
+
+        for unit in locked_units:
+            other_active = (
+                db.query(UnitAssignment)
+                .filter(
+                    UnitAssignment.unit_id == unit.id,
+                    UnitAssignment.assignment_status.in_(ACTIVE_ASSIGNMENT_STATUSES),
+                )
+                .first()
+            )
+            if not other_active and unit.operational_status != "out_of_service":
+                unit.operational_status = "standby"
+
+        db.delete(inc)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise
+
+    return {"deleted": True, "id": incident_id, "reference_code": ref_code}
 
 
 # =====================================================================
