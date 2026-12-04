@@ -387,7 +387,7 @@ def auto_populate_incident_data(query: LocationQuery):
 
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "TrafficIncidentAdvisory/1.0"})
-        with urllib.request.urlopen(req, timeout=5) as response:
+        with urllib.request.urlopen(req, timeout=10) as response:
             if response.status == 200:
                 weather_data = json.loads(response.read().decode("utf-8"))
     except Exception:

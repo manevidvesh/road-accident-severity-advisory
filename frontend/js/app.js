@@ -404,6 +404,12 @@
     }, SLOW_HINT_MS);
 
     return api("/auto-populate", { method: "POST", body: req }).then(function (data) {
+      var msgs = Array.isArray(data && data.messages) ? data.messages.join(" ") : "";
+      if (data && data.status === "unavailable" && /could not be reached/i.test(msgs)) {
+        return fetchOpenMeteoFallback(req, date, time, data).catch(function () { return data; });
+      }
+      return data;
+    }).then(function (data) {
       var norm = normaliseRetrieval(data, date, time);
       if (keepEdits && state.env) mergeEdits(state.env, norm.env);
       state.env = norm.env;
@@ -433,6 +439,101 @@
       buttonEl.disabled = false;
       buttonEl.textContent = idleLabel;
       return ok;
+    });
+  }
+
+  var WMO_CODE_MAP = {
+    0: "Clear", 1: "Fair", 2: "Partly Cloudy", 3: "Overcast", 45: "Fog", 48: "Fog",
+    51: "Light Drizzle", 53: "Drizzle", 55: "Heavy Drizzle",
+    61: "Light Rain", 63: "Rain", 65: "Heavy Rain",
+    71: "Light Snow", 73: "Snow", 75: "Heavy Snow",
+    80: "Light Rain", 81: "Rain", 82: "Heavy Rain",
+    85: "Light Snow", 86: "Snow",
+    95: "Thunderstorm", 96: "Thunderstorm with Hail", 99: "Thunderstorm with Hail"
+  };
+
+  function fetchOpenMeteoFallback(req, date, time, serverData) {
+    var url = "https://api.open-meteo.com/v1/forecast?" +
+      "latitude=" + encodeURIComponent(req.latitude) +
+      "&longitude=" + encodeURIComponent(req.longitude) +
+      "&hourly=temperature_2m,relative_humidity_2m,visibility,wind_speed_10m,precipitation,weather_code" +
+      "&daily=sunrise,sunset&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch" +
+      "&past_days=7&timezone=auto";
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error("open-meteo " + r.status);
+      return r.json();
+    }).then(function (w) {
+      var hourly = w.hourly || {};
+      var times = hourly.time || [];
+      var targetPrefix = date + "T" + time.slice(0, 2) + ":00";
+      var idx = -1;
+      for (var i = 0; i < times.length; i++) {
+        if (String(times[i]).indexOf(targetPrefix) === 0) { idx = i; break; }
+      }
+      var matched = idx !== -1;
+      var baseReport = (serverData && serverData.prefilled_incident_report) || {};
+      var report = Object.assign({}, baseReport);
+      var status = Object.assign({}, (serverData && serverData.field_status) || {});
+      var msgs = [];
+
+      function pickNum(field, key, convert) {
+        var arr = hourly[key] || [];
+        if (matched && idx < arr.length && isNum(arr[idx])) {
+          status[field] = "retrieved";
+          report[field] = convert ? convert(arr[idx]) : arr[idx];
+        } else {
+          status[field] = "imputed";
+        }
+      }
+
+      pickNum("temperature", "temperature_2m");
+      pickNum("humidity", "relative_humidity_2m");
+      pickNum("visibility", "visibility", function (m) { return round(Math.min(m / 1609.34, 10.0), 1); });
+      pickNum("wind_speed", "wind_speed_10m");
+      pickNum("precipitation", "precipitation");
+
+      status.weather_condition = "unavailable";
+      report.weather_condition = "Unknown";
+      var codes = hourly.weather_code || [];
+      if (matched && idx < codes.length && codes[idx] != null) {
+        var mapped = WMO_CODE_MAP[codes[idx]];
+        if (mapped) {
+          report.weather_condition = mapped;
+          status.weather_condition = "retrieved";
+        }
+      }
+
+      status.sunrise_sunset = "unavailable";
+      report.sunrise_sunset = "Unknown";
+      var daily = w.daily || {};
+      var dTimes = daily.time || [];
+      var dIdx = dTimes.indexOf(date);
+      if (dIdx !== -1 && daily.sunrise && daily.sunset && daily.sunrise[dIdx] && daily.sunset[dIdx]) {
+        var curIso = date + "T" + time.slice(0, 5);
+        report.sunrise_sunset = (daily.sunrise[dIdx] <= curIso && curIso <= daily.sunset[dIdx]) ? "Day" : "Night";
+        status.sunrise_sunset = "retrieved";
+      }
+
+      if (!matched) {
+        msgs.push("The weather source has no data for the incident hour. It covers roughly the past 7 days up to its forecast horizon, so older or far-future incidents cannot be retrieved.");
+      }
+
+      var envKeys = ["temperature", "humidity", "visibility", "wind_speed", "precipitation", "weather_condition", "sunrise_sunset"];
+      var got = envKeys.filter(function (k) { return status[k] === "retrieved"; }).length;
+      return {
+        status: got === envKeys.length ? "success" : (got === 0 ? "unavailable" : "partial"),
+        prefilled_incident_report: report,
+        field_status: status,
+        messages: msgs,
+        provenance: {
+          resolved_timezone: w.timezone || "",
+          sources: {
+            environmental_metrics: matched ? "Open-Meteo Weather API" : "Unavailable (outside 7-day window)",
+            weather_condition: matched ? "Open-Meteo Weather API (Mapped via WMO)" : "Unavailable",
+            solar_phase: status.sunrise_sunset === "retrieved" ? "Calculated (Daily Sunrise/Sunset at Location)" : "Unavailable"
+          }
+        }
+      };
     });
   }
 
