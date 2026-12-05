@@ -32,7 +32,7 @@
       <div class="landing-hero-tag">Highway Incident Operations</div>
       <h1 class="landing-hero-title">Understand the conditions.<br>Assess the impact.</h1>
       <p class="landing-hero-sub">
-        Log highway accidents, pull live weather for the scene, estimate traffic disruption (Levels 1–4), and coordinate patrol, ambulance, and crane dispatch.
+        Log highway incidents, fetch scene weather, estimate traffic impact (Levels 1–4), and coordinate response units.
       </p>
 
       <div class="landing-hero-actions">
@@ -46,8 +46,8 @@
     <div class="wrap-wide">
       <div class="landing-section-header">
         <span class="landing-section-tag">Workflow</span>
-        <h2 class="landing-section-title">How an assessment works</h2>
-        <p class="landing-section-desc">From location pin to clearance coordination in three steps.</p>
+        <h2 class="landing-section-title">How it works</h2>
+        <p class="landing-section-desc">Three steps from location pin to dispatch.</p>
       </div>
 
       <div class="pipeline-grid">
@@ -57,7 +57,7 @@
             <span class="pipeline-badge">Input</span>
           </div>
           <h3>Location &amp; Time</h3>
-          <p>Search the highway location or use device GPS and set the local incident time.</p>
+          <p>Search the road or use GPS, then set the incident date and time.</p>
           <span class="pipeline-pill">Coordinates · Date · Hour</span>
         </div>
 
@@ -67,7 +67,7 @@
             <span class="pipeline-badge">Automated</span>
           </div>
           <h3>Weather Lookup</h3>
-          <p>Fetches hourly weather and day/night conditions for that exact coordinate and time.</p>
+          <p>Pulls hourly weather and day/night conditions for that location and hour.</p>
           <span class="pipeline-pill">Rain · Wind · Visibility</span>
         </div>
 
@@ -76,8 +76,8 @@
             <span class="pipeline-num">STEP 03</span>
             <span class="pipeline-badge">Dispatch</span>
           </div>
-          <h3>Severity &amp; Command Queue</h3>
-          <p>Random Forest estimates traffic impact (1–4) while dispatchers coordinate patrol, ambulance, and crane units.</p>
+          <h3>Severity &amp; Queue</h3>
+          <p>Estimates impact tier (1–4) and queues patrol, ambulance, and crane dispatch.</p>
           <span class="pipeline-pill">Tiers 1–4 · RBAC · Audit Log</span>
         </div>
       </div>
@@ -89,45 +89,45 @@
     <div class="wrap-wide">
       <div class="landing-section-header">
         <span class="landing-section-tag">Output Matrix</span>
-        <h2 class="landing-section-title">Predicted traffic impact tiers</h2>
-        <p class="landing-section-desc">Standard clearance windows and response priorities mapped to model predictions.</p>
+        <h2 class="landing-section-title">Impact tiers</h2>
+        <p class="landing-section-desc">Clearance windows and dispatch priorities by severity level.</p>
       </div>
 
       <div class="tiers-grid">
         <div class="tier-card">
           <div class="tier-card-header">
             <span class="tier-badge" data-level="1">Level 1</span>
-            <span class="tier-window">10 – 25 min clearance</span>
+            <span class="tier-window">10 – 25 min</span>
           </div>
           <h3>Minor Delay</h3>
-          <p>Routine shoulder clearance with negligible lane obstruction. No mainline lane closures required; LOW dispatch priority.</p>
+          <p>Shoulder impact only; no lane closures required. LOW priority.</p>
         </div>
 
         <div class="tier-card">
           <div class="tier-card-header">
             <span class="tier-badge" data-level="2">Level 2</span>
-            <span class="tier-window">25 – 45 min clearance</span>
+            <span class="tier-window">25 – 45 min</span>
           </div>
-          <h3>Moderate Traffic Disruption</h3>
-          <p>Single travel lane affected. Dispatch standard traffic patrol unit and monitor corridor camera feeds; MEDIUM dispatch priority.</p>
+          <h3>Moderate Disruption</h3>
+          <p>Single lane affected. Dispatch patrol and monitor corridor. MEDIUM priority.</p>
         </div>
 
         <div class="tier-card">
           <div class="tier-card-header">
             <span class="tier-badge" data-level="3">Level 3</span>
-            <span class="tier-window">45 – 90 min clearance</span>
+            <span class="tier-window">45 – 90 min</span>
           </div>
-          <h3>Significant Traffic Backlog</h3>
-          <p>Multiple lanes affected on major corridors. Activate Variable Message Signs (VMS) and reroute upcoming transit; HIGH dispatch priority.</p>
+          <h3>Significant Backlog</h3>
+          <p>Multiple lanes affected. Activate VMS signs and reroute traffic. HIGH priority.</p>
         </div>
 
         <div class="tier-card">
           <div class="tier-card-header">
             <span class="tier-badge" data-level="4">Level 4</span>
-            <span class="tier-window">90+ min clearance</span>
+            <span class="tier-window">90+ min</span>
           </div>
-          <h3>Critical Corridor Shutdown</h3>
-          <p>Severe corridor gridlock, often compounded by adverse weather or junction geometries. Dispatch heavy-duty recovery cranes &amp; trigger regional detours; CRITICAL priority.</p>
+          <h3>Critical Shutdown</h3>
+          <p>Severe gridlock or blocked corridor. Dispatch cranes and regional detours. CRITICAL priority.</p>
         </div>
       </div>
     </div>

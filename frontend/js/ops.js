@@ -6,34 +6,34 @@
 (function () {
   "use strict";
 
-  var ROLE_KEY = "toc_active_role";
-  var USER_KEY = "toc_active_user_id";
-  var REQUEST_TIMEOUT_MS = 80000;
+  const ROLE_KEY = "toc_active_role";
+  const USER_KEY = "toc_active_user_id";
+  const REQUEST_TIMEOUT_MS = 80000;
 
   function resolveApiBase() {
-    var base = (window.APP_CONFIG && window.APP_CONFIG.apiBase) || "";
-    var override = new URLSearchParams(window.location.search).get("api");
+    let base = (window.APP_CONFIG && window.APP_CONFIG.apiBase) || "";
+    const override = new URLSearchParams(window.location.search).get("api");
     if (override) {
       try {
-        var u = new URL(override);
+        const u = new URL(override);
         if (u.hostname === "localhost" || u.hostname === "127.0.0.1") base = u.origin;
       } catch (e) {}
     }
     return base.replace(/\/+$/, "");
   }
 
-  var API_BASE = resolveApiBase();
-  var VALID_ROLES = ["dispatcher", "responder", "supervisor"];
+  const API_BASE = resolveApiBase();
+  const VALID_ROLES = ["dispatcher", "responder", "supervisor"];
 
   function resolveInitialRole() {
-    var fromUrl = (new URLSearchParams(window.location.search).get("role") || "").toLowerCase();
+    const fromUrl = (new URLSearchParams(window.location.search).get("role") || "").toLowerCase();
     if (VALID_ROLES.indexOf(fromUrl) !== -1) return fromUrl;
-    var saved = (localStorage.getItem(ROLE_KEY) || "").toLowerCase();
+    const saved = (localStorage.getItem(ROLE_KEY) || "").toLowerCase();
     if (VALID_ROLES.indexOf(saved) !== -1) return saved;
     return "dispatcher";
   }
 
-  var ops = {
+  const ops = {
     activeRole: resolveInitialRole(),
     activeUserId: parseInt(localStorage.getItem(USER_KEY) || "", 10) || null,
     directory: [],
@@ -47,20 +47,24 @@
 
   function $(id) { return document.getElementById(id); }
   function show(node, on) { if (node) node.hidden = !on; }
+  function clearChildren(node) { if (node) node.textContent = ""; }
+  function pad2(n) { return n < 10 ? "0" + n : String(n); }
 
   function el(tag, opts, children) {
-    var node = document.createElement(tag);
+    const node = document.createElement(tag);
     opts = opts || {};
     if (opts.className) node.className = opts.className;
     if (opts.text != null) node.textContent = opts.text;
-    if (opts.attrs) Object.keys(opts.attrs).forEach(function (k) { node.setAttribute(k, opts.attrs[k]); });
-    (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+    if (opts.attrs) {
+      for (const k in opts.attrs) node.setAttribute(k, opts.attrs[k]);
+    }
+    (children || []).forEach(c => { if (c) node.appendChild(c); });
     return node;
   }
 
   function showMsg(node, kind, text) {
     if (!node) return;
-    node.replaceChildren();
+    clearChildren(node);
     if (!text) { show(node, false); return; }
     node.dataset.kind = kind;
     node.appendChild(el("p", { text: text }));
@@ -69,9 +73,9 @@
 
   function apiFetch(path, options) {
     options = options || {};
-    var ctrl = new AbortController();
-    var timer = setTimeout(function () { ctrl.abort(); }, REQUEST_TIMEOUT_MS);
-    var headers = {};
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+    const headers = {};
     if (options.body !== undefined) headers["Content-Type"] = "application/json";
     if (!options.noRoleHeader) {
       headers["X-Role"] = ops.activeRole;
@@ -82,28 +86,28 @@
       headers: headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: ctrl.signal
-    }).then(function (res) {
-      return res.text().then(function (txt) {
-        var data = null;
+    }).then(res => {
+      return res.text().then(txt => {
+        let data = null;
         try { data = txt ? JSON.parse(txt) : null; } catch (e) {}
         if (!res.ok) {
-          var detail = data && data.detail
+          const detail = data && data.detail
             ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail))
             : ("Request failed (" + res.status + ")");
-          var err = new Error(detail);
+          const err = new Error(detail);
           err.status = res.status;
           throw err;
         }
         return data;
       });
-    }, function (err) {
+    }, err => {
       if (err && err.name === "AbortError") {
-        throw new Error("The server took too long to respond. Try again in a moment.");
+        throw new Error("Server timed out. Please retry.");
       }
-      throw new Error("Can’t reach the server. If it has been idle it may still be waking up (~30–60s). Please retry.");
+      throw new Error("Can’t reach the server. If idle, it may take up to a minute to wake up.");
     }).then(
-      function (data) { clearTimeout(timer); return data; },
-      function (err) { clearTimeout(timer); throw err; }
+      data => { clearTimeout(timer); return data; },
+      err => { clearTimeout(timer); throw err; }
     );
   }
 
@@ -115,24 +119,89 @@
     return fmtStatus(t);
   }
 
+  function fmtTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    const datePart = d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+    return datePart + ", " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+
+  const AUDIT_ACTION_LABELS = {
+    CREATED: "Created",
+    VERIFIED: "Scene verified",
+    FIELD_PROGRESS: "Field update",
+    UNIT_ARRIVED: "Unit arrived",
+    ROADWAY_CLEARED_REPORTED: "Clearance reported",
+    UNITS_ASSIGNED: "Units assigned",
+    UNITS_DISPATCHED: "Units dispatched",
+    UNIT_DISPATCHED: "Unit dispatched",
+    UNIT_RELEASED: "Unit released",
+    REASSESSED: "ML re-run",
+    RESPONDER_ASSIGNED: "Responder assigned",
+    UPDATED: "Updated",
+    INCIDENT_CLOSED: "Closed",
+    SUPERVISOR_OVERRIDE: "Override"
+  };
+
+  function fmtAuditAction(action) {
+    return AUDIT_ACTION_LABELS[action] || fmtStatus(action);
+  }
+
+  function fmtAuditDetail(detail) {
+    return String(detail || "")
+      .replace(/(\d+)\s+vehicle\(s\)/g, (_, n) => n + (n === "1" ? " vehicle" : " vehicles"))
+      .replace(/lane blockage='none'/g, "no lane blockage")
+      .replace(/lane blockage='shoulder'/g, "shoulder blocked")
+      .replace(/lane blockage='partial_lane'/g, "partial lane blocked")
+      .replace(/lane blockage='full_carriageway'/g, "full carriageway blocked")
+      .replace(/traffic_control=True/g, "traffic control required")
+      .replace(/traffic_control=False/g, "no traffic control")
+      .replace("Roadway clearance reported (awaiting Dispatcher closure).", "Roadway cleared; awaiting Dispatcher closure.")
+      .replace("Officially closed incident.", "Incident officially closed.");
+  }
+
+  function buildAuditListItem(log, includeRef) {
+    const badges = [];
+    if (includeRef) {
+      badges.push(el("span", { className: "ref-code", text: log.incident_ref || ("#" + log.incident_id) }));
+    }
+    if (log.is_override && log.action !== "SUPERVISOR_OVERRIDE") {
+      badges.push(el("span", { className: "audit-badge", text: "Override", attrs: { "data-kind": "override" } }));
+    }
+    const kind = log.is_override ? "override"
+      : (log.action === "INCIDENT_CLOSED" || log.action === "ROADWAY_CLEARED_REPORTED" ? "ok" : "default");
+    badges.push(el("span", { className: "audit-badge", text: fmtAuditAction(log.action), attrs: { "data-kind": kind } }));
+
+    const extra = log.is_override && log.previous_value ? (" (" + log.previous_value + " → " + log.new_value + ")") : "";
+    return el("li", { className: "audit-item", attrs: log.is_override ? { "data-override": "true" } : {} }, [
+      el("div", { className: "audit-head" }, [
+        el("div", { className: "audit-badges" }, badges),
+        el("span", { className: "audit-time", text: fmtTime(log.created_at) })
+      ]),
+      el("div", { className: "audit-detail", text: fmtAuditDetail(log.detail) + extra }),
+      el("div", { className: "timeline-meta", text: log.actor_name })
+    ]);
+  }
+
   /* ------------------------------------------------------------------ */
   /* Instant Role Switcher & Role-Specific Navigation                    */
   /* ------------------------------------------------------------------ */
 
   function syncActorForRole() {
-    var matches = ops.directory.filter(function (u) { return u.role === ops.activeRole; });
-    var found = matches.some(function (u) { return u.id === ops.activeUserId; });
+    const matches = ops.directory.filter(u => u.role === ops.activeRole);
+    const found = matches.some(u => u.id === ops.activeUserId);
     if (!found) {
       ops.activeUserId = matches.length ? matches[0].id : null;
     }
     if (ops.activeUserId) localStorage.setItem(USER_KEY, String(ops.activeUserId));
     else localStorage.removeItem(USER_KEY);
 
-    var sel = $("active-actor-select");
+    const sel = $("active-actor-select");
     if (!sel) return;
-    sel.replaceChildren();
-    matches.forEach(function (u) {
-      var shortName = String(u.full_name || "").replace(/\s*\([^)]*\)\s*$/, "");
+    clearChildren(sel);
+    matches.forEach(u => {
+      const shortName = String(u.full_name || "").replace(/\s*\([^)]*\)\s*$/, "");
       sel.appendChild(el("option", { text: shortName, attrs: { value: String(u.id) } }));
     });
     if (ops.activeUserId) sel.value = String(ops.activeUserId);
@@ -141,11 +210,11 @@
 
   function loadDirectory() {
     return apiFetch("/api/roles/directory", { noRoleHeader: true })
-      .then(function (list) {
+      .then(list => {
         ops.directory = Array.isArray(list) ? list : [];
         syncActorForRole();
       })
-      .catch(function () {
+      .catch(() => {
         ops.directory = [];
         syncActorForRole();
       });
@@ -161,12 +230,12 @@
   }
 
   function applyRoleUI() {
-    var role = ops.activeRole;
-    var tabAssess = $("tab-assess");
-    var tabQueue = $("tab-queue");
-    var tabAnalytics = $("tab-analytics");
+    const role = ops.activeRole;
+    const tabAssess = $("tab-assess");
+    const tabQueue = $("tab-queue");
+    const tabAnalytics = $("tab-analytics");
 
-    document.querySelectorAll(".role-btn").forEach(function (btn) {
+    document.querySelectorAll(".role-btn").forEach(btn => {
       btn.setAttribute("aria-pressed", btn.dataset.role === role ? "true" : "false");
     });
 
@@ -198,9 +267,9 @@
   }
 
   function syncDispatchMetaVisibility() {
-    var box = $("dispatch-meta-fields");
+    const box = $("dispatch-meta-fields");
     if (!box) return;
-    var isDispatcher = ops.activeRole === "dispatcher";
+    const isDispatcher = ops.activeRole === "dispatcher";
     show(box, isDispatcher);
     if (isDispatcher && ops.responders.length === 0) loadRespondersDropdown();
   }
@@ -208,20 +277,21 @@
   function loadRespondersDropdown() {
     if (ops.activeRole !== "dispatcher" && ops.activeRole !== "supervisor") return Promise.resolve([]);
     return apiFetch("/api/users/staff?role=responder")
-      .then(function (list) {
+      .then(list => {
         ops.responders = list || [];
-        var sel = $("rep-responder");
+        const sel = $("rep-responder");
         if (sel) {
-          var prev = sel.value;
-          sel.replaceChildren(el("option", { text: "Unassigned (assign later)", attrs: { value: "" } }));
-          ops.responders.forEach(function (r) {
+          const prev = sel.value;
+          clearChildren(sel);
+          sel.appendChild(el("option", { text: "Unassigned", attrs: { value: "" } }));
+          ops.responders.forEach(r => {
             sel.appendChild(el("option", { text: r.full_name, attrs: { value: String(r.id) } }));
           });
           sel.value = prev;
         }
         return ops.responders;
       })
-      .catch(function () { return []; });
+      .catch(() => []);
   }
 
   function switchView(view) {
@@ -245,54 +315,54 @@
 
   function loadQueue() {
     if (ops.activeRole !== "responder" && ops.activeRole !== "dispatcher") return;
-    var isResp = ops.activeRole === "responder";
+    const isResp = ops.activeRole === "responder";
     $("h-queue").textContent = isResp ? "Assigned Incidents" : "Command Queue";
     $("queue-subtitle").textContent = isResp
-      ? "Verify scene conditions, report responder/unit arrival, and report roadway clearance."
-      : "Review reports, coordinate responders & response units, and record official closure.";
+      ? "Verify scenes, mark arrivals, and report clearance."
+      : "Review reports, dispatch units, and close cleared incidents.";
 
     show($("queue-detail"), false);
     show($("queue-body"), true);
     showMsg($("queue-msg"), "loading", "Loading incidents…");
 
-    var params = new URLSearchParams();
-    var q = $("filter-q").value.trim();
-    var st = $("filter-status").value;
-    var sev = $("filter-severity").value;
+    const params = new URLSearchParams();
+    const q = $("filter-q").value.trim();
+    const st = $("filter-status").value;
+    const sev = $("filter-severity").value;
     if (q) params.set("q", q);
     if (st) params.set("status", st);
     if (sev) params.set("severity", sev);
-    var qs = params.toString() ? "?" + params.toString() : "";
+    const qs = params.toString() ? "?" + params.toString() : "";
 
-    var calls = [apiFetch("/api/incidents" + qs)];
+    const calls = [apiFetch("/api/incidents" + qs)];
     if (!isResp) {
-      calls.push(apiFetch("/api/units").catch(function () { return []; }));
+      calls.push(apiFetch("/api/units").catch(() => []));
       calls.push(loadRespondersDropdown());
     }
 
     Promise.all(calls)
-      .then(function (res) {
+      .then(res => {
         ops.incidents = res[0] || [];
         if (!isResp) ops.units = res[1] || [];
         showMsg($("queue-msg"), "loading", "");
         renderQueueKPIs(ops.incidents, isResp);
         if (!isResp) renderResourceStrip(ops.units);
         else show($("queue-resources"), false);
-        renderQueueList(ops.incidents, function (id) { openIncidentDetail(id); });
+        renderQueueList(ops.incidents, id => openIncidentDetail(id));
       })
-      .catch(function (err) { showMsg($("queue-msg"), "error", err.message || "Could not load incidents."); });
+      .catch(err => showMsg($("queue-msg"), "error", err.message || "Could not load incidents."));
   }
 
   function renderQueueKPIs(list, isResp) {
-    var host = $("queue-kpis");
-    host.replaceChildren();
-    var unverified = list.filter(function (i) { return !i.is_verified && i.status !== "cleared"; }).length;
-    var active = list.filter(function (i) { return i.status === "dispatched" || i.status === "in_clearance"; }).length;
-    var cleared = list.filter(function (i) { return i.status === "cleared"; }).length;
-    var cards = isResp
-      ? [[list.length, "Assigned to me"], [unverified, "Pending verification"], [active, "Active on scene"], [cleared, "Cleared"]]
-      : [[list.length, "Total in queue"], [unverified, "Awaiting verification"], [active, "Dispatched / In clearance"], [cleared, "Closed"]];
-    cards.forEach(function (pair) {
+    const host = $("queue-kpis");
+    clearChildren(host);
+    const unverified = list.filter(i => !i.is_verified && i.status !== "cleared").length;
+    const active = list.filter(i => i.status === "dispatched" || i.status === "in_clearance").length;
+    const cleared = list.filter(i => i.status === "cleared").length;
+    const cards = isResp
+      ? [[list.length, "Assigned"], [unverified, "Unverified"], [active, "On scene"], [cleared, "Cleared"]]
+      : [[list.length, "Total"], [unverified, "Unverified"], [active, "Active"], [cleared, "Closed"]];
+    cards.forEach(pair => {
       host.appendChild(el("div", { className: "kpi-card" }, [
         el("div", { className: "kpi-val", text: String(pair[0]) }),
         el("div", { className: "kpi-lbl", text: pair[1] })
@@ -301,14 +371,14 @@
   }
 
   function renderResourceStrip(units) {
-    var host = $("queue-resources");
-    host.replaceChildren();
+    const host = $("queue-resources");
+    clearChildren(host);
     if (!units || !units.length) { show(host, false); return; }
     show(host, true);
-    host.appendChild(el("div", { className: "res-strip-title", text: "Demo Response Units (NHAI Demonstration Assets)" }));
-    var row = el("div", { className: "unit-chips" });
-    units.forEach(function (u) {
-      var label = u.unit_code + " · " + fmtUnitType(u.unit_type) + " (" + fmtStatus(u.operational_status) + ")";
+    host.appendChild(el("div", { className: "res-strip-title", text: "Demo Response Units" }));
+    const row = el("div", { className: "unit-chips" });
+    units.forEach(u => {
+      let label = u.unit_code + " · " + fmtUnitType(u.unit_type) + " (" + fmtStatus(u.operational_status) + ")";
       if (u.active_incident_ref) label += " → " + u.active_incident_ref;
       row.appendChild(el("span", {
         className: "unit-chip",
@@ -320,19 +390,19 @@
   }
 
   function renderQueueList(list, onSelect) {
-    var host = $("queue-list");
-    host.replaceChildren();
+    const host = $("queue-list");
+    clearChildren(host);
     if (!list.length) {
-      host.appendChild(el("p", { className: "note", text: "No incidents match the current filters." }));
+      host.appendChild(el("p", { className: "note", text: "No matching incidents." }));
       return;
     }
-    list.forEach(function (inc) {
-      var a = inc.latest_assessment;
-      var sev = a ? a.predicted_severity_level : "?";
-      var prio = a ? a.dispatch_priority : "—";
-      var respName = inc.assigned_responder ? inc.assigned_responder.full_name : "Unassigned";
+    list.forEach(inc => {
+      const a = inc.latest_assessment;
+      const sev = a ? a.predicted_severity_level : "?";
+      const prio = a ? a.dispatch_priority : "—";
+      const respName = inc.assigned_responder ? inc.assigned_responder.full_name : "Unassigned";
 
-      var badges = [
+      const badges = [
         el("span", { className: "ref-code", text: inc.reference_code }),
         el("span", { className: "status-pill", text: fmtStatus(inc.status), attrs: { "data-status": inc.status } }),
         el("span", { className: "tier-badge", text: "L" + sev + " · " + prio, attrs: { "data-level": String(sev) } }),
@@ -348,17 +418,17 @@
         badges.push(el("span", { className: "badge-flag", text: "Delayed", attrs: { "data-kind": "bad" } }));
       }
 
-      var card = el("button", { className: "q-card", attrs: { type: "button" } }, [
+      const card = el("button", { className: "q-card", attrs: { type: "button" } }, [
         el("div", { className: "q-card-main" }, [
           el("div", { className: "q-card-top" }, badges),
           el("div", { className: "q-loc", text: inc.location_label }),
           el("div", {
             className: "q-meta",
-            text: "Channel: " + fmtStatus(inc.reporting_channel) + " · Responder: " + respName + " · Units: " + inc.active_unit_count
+            text: fmtStatus(inc.reporting_channel) + " · " + respName + " · " + inc.active_unit_count + " unit(s)"
           })
         ])
       ]);
-      card.addEventListener("click", function () { onSelect(inc.id); });
+      card.addEventListener("click", () => onSelect(inc.id));
       host.appendChild(card);
     });
   }
@@ -366,32 +436,34 @@
   function openIncidentDetail(id) {
     show($("queue-body"), false);
     show($("queue-detail"), true);
-    var host = $("detail-content");
-    host.replaceChildren(el("p", { className: "note", text: "Loading incident…" }));
+    const host = $("detail-content");
+    clearChildren(host);
+    host.appendChild(el("p", { className: "note", text: "Loading incident…" }));
 
-    var calls = [apiFetch("/api/incidents/" + id)];
+    const calls = [apiFetch("/api/incidents/" + id)];
     if (ops.activeRole === "dispatcher") {
-      calls.push(apiFetch("/api/units").catch(function () { return []; }));
+      calls.push(apiFetch("/api/units").catch(() => []));
       calls.push(loadRespondersDropdown());
     }
 
     Promise.all(calls)
-      .then(function (res) {
+      .then(res => {
         if (ops.activeRole === "dispatcher") ops.units = res[1] || ops.units;
         if (ops.activeRole === "responder") renderResponderDetail(res[0]);
         else renderDispatcherDetail(res[0]);
       })
-      .catch(function (err) {
-        host.replaceChildren(el("p", { className: "error", text: err.message || "Failed to load incident." }));
+      .catch(err => {
+        clearChildren(host);
+        host.appendChild(el("p", { className: "error", text: err.message || "Failed to load incident." }));
       });
   }
 
   function renderCommonIncidentHeader(host, inc) {
-    var a = inc.latest_assessment;
-    var badges = [
+    const a = inc.latest_assessment;
+    const badges = [
       el("span", { className: "status-pill", text: fmtStatus(inc.status), attrs: { "data-status": inc.status } }),
       a ? el("span", { className: "tier-badge", text: "Level " + a.predicted_severity_level + " · " + a.dispatch_priority, attrs: { "data-level": String(a.predicted_severity_level) } }) : null,
-      el("span", { className: "badge-flag", text: inc.is_verified ? "Scene Verified" : "Unverified", attrs: { "data-kind": inc.is_verified ? "ok" : "warn" } })
+      el("span", { className: "badge-flag", text: inc.is_verified ? "Verified" : "Unverified", attrs: { "data-kind": inc.is_verified ? "ok" : "warn" } })
     ];
     if (inc.is_escalated) badges.push(el("span", { className: "badge-flag", text: "Escalated", attrs: { "data-kind": "bad" } }));
 
@@ -402,44 +474,40 @@
     }));
     host.appendChild(el("p", {
       className: "hint",
-      text: "Channel: " + fmtStatus(inc.reporting_channel) + " · Occurred: " + inc.occurred_at + " · Coords: " + inc.latitude.toFixed(4) + ", " + inc.longitude.toFixed(4)
+      text: fmtStatus(inc.reporting_channel) + " · " + fmtTime(inc.occurred_at) + " · " + inc.latitude.toFixed(4) + ", " + inc.longitude.toFixed(4)
     }));
 
-    var riskSummary = "—";
+    let riskSummary = "—";
     if (inc.risk_analysis) {
-      var ra = inc.risk_analysis;
-      var fNames = (ra.active_factors || []).map(function (f) { return f.factor; });
-      var sign = ra.severe_risk_shift_percent >= 0 ? "+" : "";
-      riskSummary = "L3–4 prob " + ra.severe_probability_percent + "% (" + sign + ra.severe_risk_shift_percent + "% vs. baseline)" +
-        (fNames.length ? " · Drivers: " + fNames.join(", ") : " · No elevated flags");
+      const ra = inc.risk_analysis;
+      const fNames = (ra.active_factors || []).map(f => f.factor);
+      const sign = ra.severe_risk_shift_percent >= 0 ? "+" : "";
+      riskSummary = "L3–4: " + ra.severe_probability_percent + "% (" + sign + ra.severe_risk_shift_percent + "% vs. baseline)" +
+        (fNames.length ? " · " + fNames.join(", ") : " · No elevated flags");
     }
 
-    var sop = el("dl", { className: "sop" });
+    const sop = el("dl", { className: "sop" });
     [
-      ["ML Impact Advisory", a ? (a.impact_tier + " (" + a.estimated_clearance_time + ") — " + a.recommended_action) : "—"],
-      ["Risk Factor Analysis", riskSummary],
-      ["Assigned Responder", inc.assigned_responder ? inc.assigned_responder.full_name : "Unassigned"],
-      ["Scene Verification", inc.is_verified
-        ? ("Vehicles: " + inc.vehicles_involved + " · Blockage: " + fmtStatus(inc.lane_blockage) + (inc.traffic_control_required ? " · Traffic control required" : "") + (inc.obstruction_summary ? " (" + inc.obstruction_summary + ")" : ""))
-        : "Pending Field Responder verification"],
-      ["Lifecycle Timestamps", "Registered: " + (inc.created_at || "—") + (inc.responder_arrived_at ? " · Responder arrived: " + inc.responder_arrived_at : "") + (inc.cleared_at ? " · Closed: " + inc.cleared_at : "")],
-      ["Operational Notes", inc.notes || "None"]
-    ].forEach(function (pair) {
+      ["Impact Advisory", a ? (a.impact_tier + " (" + a.estimated_clearance_time + ") — " + a.recommended_action) : "—"],
+      ["Risk Factors", riskSummary],
+      ["Responder", inc.assigned_responder ? inc.assigned_responder.full_name : "Unassigned"],
+      ["Scene Check", inc.is_verified
+        ? (inc.vehicles_involved + " vehicle(s) · " + fmtStatus(inc.lane_blockage) + (inc.traffic_control_required ? " · Traffic control" : "") + (inc.obstruction_summary ? " — " + inc.obstruction_summary : ""))
+        : "Pending verification"],
+      ["Timeline", "Logged " + fmtTime(inc.created_at) + (inc.responder_arrived_at ? " · Arrived " + fmtTime(inc.responder_arrived_at) : "") + (inc.cleared_at ? " · Closed " + fmtTime(inc.cleared_at) : "")],
+      ["Notes", inc.notes || "None"]
+    ].forEach(pair => {
       sop.appendChild(el("div", {}, [el("dt", { text: pair[0] }), el("dd", { text: pair[1] })]));
     });
     host.appendChild(sop);
   }
 
   function renderAuditTimeline(host, inc) {
-    var logSec = el("div", { className: "detail-section" });
+    const logSec = el("div", { className: "detail-section" });
     logSec.appendChild(el("h3", { text: "Audit Trail" }));
-    var logList = el("ul", { className: "timeline" });
-    (inc.audit_logs || []).forEach(function (log) {
-      var extra = log.is_override && log.previous_value ? (" [" + log.previous_value + " → " + log.new_value + "]") : "";
-      logList.appendChild(el("li", { attrs: log.is_override ? { "data-override": "true" } : {} }, [
-        el("div", { text: (log.is_override ? "OVERRIDE · " : "") + log.action + " — " + log.detail + extra }),
-        el("div", { className: "timeline-meta", text: log.actor_name + " · " + log.created_at })
-      ]));
+    const logList = el("ul", { className: "timeline" });
+    (inc.audit_logs || []).forEach(log => {
+      logList.appendChild(buildAuditListItem(log, false));
     });
     logSec.appendChild(logList);
     host.appendChild(logSec);
@@ -448,31 +516,31 @@
   /* ---- Field Responder Detail ---- */
   function renderResponderDetail(inc) {
     $("detail-ref").textContent = inc.reference_code;
-    var host = $("detail-content");
-    host.replaceChildren();
+    const host = $("detail-content");
+    clearChildren(host);
     renderCommonIncidentHeader(host, inc);
 
     if (inc.status !== "cleared") {
       // 1. Scene Verification Form
-      var verSec = el("div", { className: "detail-section" });
+      const verSec = el("div", { className: "detail-section" });
       verSec.appendChild(el("h3", { text: "Scene Verification" }));
-      var vehInput = el("input", { attrs: { type: "number", min: "0", max: "200", id: "ver-vehicles" } });
+      const vehInput = el("input", { attrs: { type: "number", min: "0", max: "200", id: "ver-vehicles" } });
       vehInput.value = inc.vehicles_involved != null ? String(inc.vehicles_involved) : "1";
 
-      var blkSel = el("select", { attrs: { id: "ver-blockage" } });
+      const blkSel = el("select", { attrs: { id: "ver-blockage" } });
       [["none", "No lane blockage"], ["shoulder", "Shoulder blocked"], ["partial_lane", "Partial lane blocked"], ["full_carriageway", "Full carriageway blocked"]]
-        .forEach(function (opt) { blkSel.appendChild(el("option", { text: opt[1], attrs: { value: opt[0] } })); });
+        .forEach(opt => blkSel.appendChild(el("option", { text: opt[1], attrs: { value: opt[0] } })));
       if (inc.lane_blockage && inc.lane_blockage !== "unverified") blkSel.value = inc.lane_blockage;
 
-      var obsInput = el("input", { attrs: { type: "text", id: "ver-obstruction", placeholder: "e.g., Overturned truck in left lane" } });
+      const obsInput = el("input", { attrs: { type: "text", id: "ver-obstruction", placeholder: "e.g., Overturned truck in left lane" } });
       obsInput.value = inc.obstruction_summary || "";
 
-      var tcChk = el("input", { attrs: { type: "checkbox", id: "ver-tc" } });
+      const tcChk = el("input", { attrs: { type: "checkbox", id: "ver-tc" } });
       tcChk.checked = !!inc.traffic_control_required;
 
-      var verMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
-      var verBtn = el("button", { className: "btn primary small", text: inc.is_verified ? "Update verification" : "Confirm scene verification", attrs: { type: "button" } });
-      verBtn.addEventListener("click", function () {
+      const verMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
+      const verBtn = el("button", { className: "btn primary small", text: inc.is_verified ? "Update verification" : "Confirm verification", attrs: { type: "button" } });
+      verBtn.addEventListener("click", () => {
         verBtn.disabled = true;
         apiFetch("/api/incidents/" + inc.id + "/verify", {
           method: "POST",
@@ -483,97 +551,97 @@
             traffic_control_required: tcChk.checked
           }
         })
-          .then(function (updated) { renderResponderDetail(updated); })
-          .catch(function (err) { showMsg(verMsg, "error", err.message); })
-          .then(function () { verBtn.disabled = false; });
+          .then(updated => renderResponderDetail(updated))
+          .catch(err => showMsg(verMsg, "error", err.message))
+          .then(() => { verBtn.disabled = false; });
       });
 
       verSec.appendChild(el("div", { className: "grid-2" }, [
-        el("div", { className: "field" }, [el("label", { text: "Vehicles involved", attrs: { "for": "ver-vehicles" } }), vehInput]),
+        el("div", { className: "field" }, [el("label", { text: "Vehicles", attrs: { "for": "ver-vehicles" } }), vehInput]),
         el("div", { className: "field" }, [el("label", { text: "Lane blockage", attrs: { "for": "ver-blockage" } }), blkSel])
       ]));
-      verSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Obstruction & traffic-control notes", attrs: { "for": "ver-obstruction" } }), obsInput]));
-      verSec.appendChild(el("div", { className: "field" }, [el("label", { className: "mine-toggle" }, [tcChk, document.createTextNode(" Traffic control / diversion required")])]));
+      verSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Obstruction notes", attrs: { "for": "ver-obstruction" } }), obsInput]));
+      verSec.appendChild(el("div", { className: "field" }, [el("label", { className: "mine-toggle" }, [tcChk, document.createTextNode(" Traffic control required")])]));
       verSec.appendChild(verBtn);
       verSec.appendChild(verMsg);
       host.appendChild(verSec);
 
       // 2. Arrival & Clearance Progress
-      var progSec = el("div", { className: "detail-section" });
-      progSec.appendChild(el("h3", { text: "Arrival & Clearance Progress" }));
-      var progMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
+      const progSec = el("div", { className: "detail-section" });
+      progSec.appendChild(el("h3", { text: "Scene Progress" }));
+      const progMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
 
-      var notesEl = el("textarea", { attrs: { id: "resp-notes", placeholder: "Field progress notes…" } });
+      const notesEl = el("textarea", { attrs: { id: "resp-notes", placeholder: "Field notes…" } });
       notesEl.value = inc.notes || "";
       progSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Field Notes", attrs: { "for": "resp-notes" } }), notesEl]));
 
-      var actRow = el("div", { className: "actions row", attrs: { style: "margin-top: 10px;" } });
+      const actRow = el("div", { className: "actions row", attrs: { style: "margin-top: 10px;" } });
       if (!inc.responder_arrived_at) {
-        var arrBtn = el("button", { className: "btn small", text: "Report Responder Arrival", attrs: { type: "button" } });
-        arrBtn.addEventListener("click", function () {
+        const arrBtn = el("button", { className: "btn small", text: "Mark Arrived", attrs: { type: "button" } });
+        arrBtn.addEventListener("click", () => {
           arrBtn.disabled = true;
           apiFetch("/api/incidents/" + inc.id + "/progress", {
             method: "POST",
             body: { report_responder_arrival: true, notes: notesEl.value }
           })
-            .then(function (updated) { renderResponderDetail(updated); })
-            .catch(function (err) { showMsg(progMsg, "error", err.message); arrBtn.disabled = false; });
+            .then(updated => renderResponderDetail(updated))
+            .catch(err => { showMsg(progMsg, "error", err.message); arrBtn.disabled = false; });
         });
         actRow.appendChild(arrBtn);
       }
 
       if (!inc.roadway_cleared_reported) {
-        var clrBtn = el("button", { className: "btn primary small", text: "Report Roadway Cleared", attrs: { type: "button" } });
-        clrBtn.addEventListener("click", function () {
+        const clrBtn = el("button", { className: "btn primary small", text: "Report Roadway Cleared", attrs: { type: "button" } });
+        clrBtn.addEventListener("click", () => {
           clrBtn.disabled = true;
           apiFetch("/api/incidents/" + inc.id + "/progress", {
             method: "POST",
             body: { report_roadway_cleared: true, notes: notesEl.value }
           })
-            .then(function (updated) { renderResponderDetail(updated); })
-            .catch(function (err) { showMsg(progMsg, "error", err.message); clrBtn.disabled = false; });
+            .then(updated => renderResponderDetail(updated))
+            .catch(err => { showMsg(progMsg, "error", err.message); clrBtn.disabled = false; });
         });
         actRow.appendChild(clrBtn);
       } else {
-        progSec.appendChild(el("p", { className: "note", text: "Roadway clearance reported. Awaiting official Dispatcher closure." }));
+        progSec.appendChild(el("p", { className: "note", text: "Clearance reported; awaiting Dispatcher closure." }));
       }
 
-      var saveNoteBtn = el("button", { className: "btn small", text: "Save Progress Note", attrs: { type: "button" } });
-      saveNoteBtn.addEventListener("click", function () {
+      const saveNoteBtn = el("button", { className: "btn small", text: "Save Note", attrs: { type: "button" } });
+      saveNoteBtn.addEventListener("click", () => {
         saveNoteBtn.disabled = true;
         apiFetch("/api/incidents/" + inc.id + "/progress", {
           method: "POST",
           body: { notes: notesEl.value }
         })
-          .then(function (updated) { renderResponderDetail(updated); })
-          .catch(function (err) { showMsg(progMsg, "error", err.message); saveNoteBtn.disabled = false; });
+          .then(updated => renderResponderDetail(updated))
+          .catch(err => { showMsg(progMsg, "error", err.message); saveNoteBtn.disabled = false; });
       });
       actRow.appendChild(saveNoteBtn);
       progSec.appendChild(actRow);
 
       // Per-unit arrival reporting (explicitly tied to unit_assignment_id)
-      var activeUnits = (inc.unit_assignments || []).filter(function (ua) {
-        return ua.assignment_status === "assigned" || ua.assignment_status === "dispatched" || ua.assignment_status === "arrived";
-      });
+      const activeUnits = (inc.unit_assignments || []).filter(ua =>
+        ua.assignment_status === "assigned" || ua.assignment_status === "dispatched" || ua.assignment_status === "arrived"
+      );
       if (activeUnits.length) {
-        progSec.appendChild(el("p", { className: "hint", text: "Assigned response units (report individual unit arrival):" }));
-        var uList = el("ul", { className: "timeline", attrs: { style: "margin-top: 8px;" } });
-        activeUnits.forEach(function (ua) {
-          var item = el("li", { className: "unit-row" });
+        progSec.appendChild(el("p", { className: "hint", text: "Assigned units:" }));
+        const uList = el("ul", { className: "timeline", attrs: { style: "margin-top: 8px;" } });
+        activeUnits.forEach(ua => {
+          const item = el("li", { className: "unit-row" });
           item.appendChild(el("div", {}, [
             el("div", { text: ua.unit_code + " · " + fmtUnitType(ua.unit_type) + " (" + fmtStatus(ua.assignment_status) + ")" }),
-            el("div", { className: "timeline-meta", text: ua.arrived_at ? ("Arrived: " + ua.arrived_at) : "En route / assigned" })
+            el("div", { className: "timeline-meta", text: ua.arrived_at ? ("Arrived " + fmtTime(ua.arrived_at)) : "En route" })
           ]));
           if (ua.assignment_status === "assigned" || ua.assignment_status === "dispatched") {
-            var uArrBtn = el("button", { className: "btn small", text: "Mark Unit Arrived", attrs: { type: "button" } });
-            uArrBtn.addEventListener("click", function () {
+            const uArrBtn = el("button", { className: "btn small", text: "Mark Arrived", attrs: { type: "button" } });
+            uArrBtn.addEventListener("click", () => {
               uArrBtn.disabled = true;
               apiFetch("/api/incidents/" + inc.id + "/progress", {
                 method: "POST",
                 body: { arrived_unit_assignment_id: ua.id }
               })
-                .then(function (updated) { renderResponderDetail(updated); })
-                .catch(function (err) { showMsg(progMsg, "error", err.message); uArrBtn.disabled = false; });
+                .then(updated => renderResponderDetail(updated))
+                .catch(err => { showMsg(progMsg, "error", err.message); uArrBtn.disabled = false; });
             });
             item.appendChild(uArrBtn);
           }
@@ -591,70 +659,70 @@
   /* ---- Dispatcher Detail ---- */
   function renderDispatcherDetail(inc) {
     $("detail-ref").textContent = inc.reference_code;
-    var host = $("detail-content");
-    host.replaceChildren();
+    const host = $("detail-content");
+    clearChildren(host);
     renderCommonIncidentHeader(host, inc);
 
-    var dispMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
+    const dispMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
 
     if (inc.status !== "cleared") {
       // 1. Assign Responder + Re-run ML + Close
-      var coordSec = el("div", { className: "detail-section" });
-      coordSec.appendChild(el("h3", { text: "Responder Assignment & Incident Closure" }));
+      const coordSec = el("div", { className: "detail-section" });
+      coordSec.appendChild(el("h3", { text: "Coordination & Closure" }));
 
-      var respSel = el("select", { attrs: { id: "disp-resp-sel" } });
+      const respSel = el("select", { attrs: { id: "disp-resp-sel" } });
       respSel.appendChild(el("option", { text: "Unassigned", attrs: { value: "" } }));
-      ops.responders.forEach(function (r) {
+      ops.responders.forEach(r => {
         respSel.appendChild(el("option", { text: r.full_name, attrs: { value: String(r.id) } }));
       });
       respSel.value = inc.assigned_responder ? String(inc.assigned_responder.id) : "";
 
-      var notesEl = el("textarea", { attrs: { id: "disp-notes", placeholder: "Command centre coordination notes…" } });
+      const notesEl = el("textarea", { attrs: { id: "disp-notes", placeholder: "Coordination notes…" } });
       notesEl.value = inc.notes || "";
 
-      var saveBtn = el("button", { className: "btn primary small", text: "Save coordination", attrs: { type: "button" } });
-      saveBtn.addEventListener("click", function () {
+      const saveBtn = el("button", { className: "btn primary small", text: "Save", attrs: { type: "button" } });
+      saveBtn.addEventListener("click", () => {
         saveBtn.disabled = true;
-        var body = { notes: notesEl.value };
+        const body = { notes: notesEl.value };
         if (respSel.value) body.assigned_responder_id = parseInt(respSel.value, 10);
         else body.clear_responder = true;
         apiFetch("/api/incidents/" + inc.id, { method: "PATCH", body: body })
-          .then(function (updated) { renderDispatcherDetail(updated); })
-          .catch(function (err) { showMsg(dispMsg, "error", err.message); saveBtn.disabled = false; });
+          .then(updated => renderDispatcherDetail(updated))
+          .catch(err => { showMsg(dispMsg, "error", err.message); saveBtn.disabled = false; });
       });
 
-      var reassessBtn = el("button", { className: "btn small", text: "Re-run ML Advisory", attrs: { type: "button" } });
-      reassessBtn.addEventListener("click", function () {
+      const reassessBtn = el("button", { className: "btn small", text: "Re-run ML", attrs: { type: "button" } });
+      reassessBtn.addEventListener("click", () => {
         reassessBtn.disabled = true;
         apiFetch("/api/incidents/" + inc.id, { method: "PATCH", body: { reassess: true } })
-          .then(function (updated) { renderDispatcherDetail(updated); })
-          .catch(function (err) { showMsg(dispMsg, "error", err.message); reassessBtn.disabled = false; });
+          .then(updated => renderDispatcherDetail(updated))
+          .catch(err => { showMsg(dispMsg, "error", err.message); reassessBtn.disabled = false; });
       });
 
-      var closeBtn = el("button", { className: "btn small", text: "Close Incident (Cleared)", attrs: { type: "button" } });
-      closeBtn.addEventListener("click", function () {
+      const closeBtn = el("button", { className: "btn small", text: "Close Incident", attrs: { type: "button" } });
+      closeBtn.addEventListener("click", () => {
         closeBtn.disabled = true;
         apiFetch("/api/incidents/" + inc.id, { method: "PATCH", body: { status: "cleared" } })
-          .then(function (updated) { renderDispatcherDetail(updated); })
-          .catch(function (err) { showMsg(dispMsg, "error", err.message); closeBtn.disabled = false; });
+          .then(updated => renderDispatcherDetail(updated))
+          .catch(err => { showMsg(dispMsg, "error", err.message); closeBtn.disabled = false; });
       });
 
-      coordSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Assigned Field Responder", attrs: { "for": "disp-resp-sel" } }), respSel]));
-      coordSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Operational Notes", attrs: { "for": "disp-notes" } }), notesEl]));
+      coordSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Field Responder", attrs: { "for": "disp-resp-sel" } }), respSel]));
+      coordSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Notes", attrs: { "for": "disp-notes" } }), notesEl]));
       coordSec.appendChild(el("div", { className: "actions row", attrs: { style: "margin-top: 10px;" } }, [saveBtn, reassessBtn, closeBtn]));
       host.appendChild(coordSec);
 
       // 2. Physical Response Units Assignment & Lifecycle
-      var unitSec = el("div", { className: "detail-section" });
-      unitSec.appendChild(el("h3", { text: "Physical Response Units (Dispatcher Judgment)" }));
+      const unitSec = el("div", { className: "detail-section" });
+      unitSec.appendChild(el("h3", { text: "Response Units" }));
 
-      var standbyUnits = (ops.units || []).filter(function (u) { return u.operational_status === "standby"; });
+      const standbyUnits = (ops.units || []).filter(u => u.operational_status === "standby");
       if (standbyUnits.length) {
-        var checkWrap = el("div", { className: "unit-check-grid" });
-        var selectedIds = {};
-        standbyUnits.forEach(function (u) {
-          var cb = el("input", { attrs: { type: "checkbox", value: String(u.id) } });
-          cb.addEventListener("change", function () {
+        const checkWrap = el("div", { className: "unit-check-grid" });
+        const selectedIds = {};
+        standbyUnits.forEach(u => {
+          const cb = el("input", { attrs: { type: "checkbox", value: String(u.id) } });
+          cb.addEventListener("change", () => {
             if (cb.checked) selectedIds[u.id] = true;
             else delete selectedIds[u.id];
           });
@@ -665,58 +733,54 @@
         });
         unitSec.appendChild(checkWrap);
 
-        var assignBtn = el("button", { className: "btn primary small", text: "Assign & Dispatch Selected Units", attrs: { type: "button", style: "margin-top: 10px;" } });
-        assignBtn.addEventListener("click", function () {
-          var ids = Object.keys(selectedIds).map(function (k) { return parseInt(k, 10); });
-          if (!ids.length) { showMsg(dispMsg, "error", "Select at least one standby response unit."); return; }
+        const assignBtn = el("button", { className: "btn primary small", text: "Dispatch Selected", attrs: { type: "button", style: "margin-top: 10px;" } });
+        assignBtn.addEventListener("click", () => {
+          const ids = [];
+          for (const k in selectedIds) ids.push(parseInt(k, 10));
+          if (!ids.length) { showMsg(dispMsg, "error", "Select at least one standby unit."); return; }
           assignBtn.disabled = true;
           apiFetch("/api/incidents/" + inc.id + "/units", {
             method: "POST",
             body: { unit_ids: ids, dispatch_immediately: true }
           })
-            .then(function (updated) {
-              return apiFetch("/api/units").then(function (u) { ops.units = u; renderDispatcherDetail(updated); });
-            })
-            .catch(function (err) { showMsg(dispMsg, "error", err.message); assignBtn.disabled = false; });
+            .then(updated => apiFetch("/api/units").then(u => { ops.units = u; renderDispatcherDetail(updated); }))
+            .catch(err => { showMsg(dispMsg, "error", err.message); assignBtn.disabled = false; });
         });
         unitSec.appendChild(assignBtn);
       } else {
-        unitSec.appendChild(el("p", { className: "note", text: "No standby units currently available." }));
+        unitSec.appendChild(el("p", { className: "note", text: "No standby units available." }));
       }
 
       if (inc.unit_assignments && inc.unit_assignments.length) {
-        var aList = el("ul", { className: "timeline", attrs: { style: "margin-top: 12px;" } });
-        inc.unit_assignments.forEach(function (ua) {
-          var row = el("li", { className: "unit-row" });
+        const aList = el("ul", { className: "timeline", attrs: { style: "margin-top: 12px;" } });
+        inc.unit_assignments.forEach(ua => {
+          const row = el("li", { className: "unit-row" });
+          const times = ["Assigned " + fmtTime(ua.assigned_at)];
+          if (ua.dispatched_at) times.push("Dispatched " + fmtTime(ua.dispatched_at));
+          if (ua.arrived_at) times.push("Arrived " + fmtTime(ua.arrived_at));
+          if (ua.released_at) times.push("Released " + fmtTime(ua.released_at));
           row.appendChild(el("div", {}, [
             el("div", { text: ua.unit_code + " · " + fmtUnitType(ua.unit_type) + " — " + fmtStatus(ua.assignment_status) }),
-            el("div", {
-              className: "timeline-meta",
-              text: "Assigned: " + (ua.assigned_at || "—") + (ua.dispatched_at ? " · Dispatched: " + ua.dispatched_at : "") + (ua.arrived_at ? " · Arrived: " + ua.arrived_at : "") + (ua.released_at ? " · Released: " + ua.released_at : "")
-            })
+            el("div", { className: "timeline-meta", text: times.join(" · ") })
           ]));
-          var btns = el("div", { className: "user-row-controls" });
+          const btns = el("div", { className: "user-row-controls" });
           if (ua.assignment_status === "assigned") {
-            var dBtn = el("button", { className: "btn small", text: "Dispatch", attrs: { type: "button" } });
-            dBtn.addEventListener("click", function () {
+            const dBtn = el("button", { className: "btn small", text: "Dispatch", attrs: { type: "button" } });
+            dBtn.addEventListener("click", () => {
               dBtn.disabled = true;
               apiFetch("/api/unit-assignments/" + ua.id, { method: "PATCH", body: { action: "dispatch" } })
-                .then(function (updated) {
-                  return apiFetch("/api/units").then(function (u) { ops.units = u; renderDispatcherDetail(updated); });
-                })
-                .catch(function (err) { showMsg(dispMsg, "error", err.message); dBtn.disabled = false; });
+                .then(updated => apiFetch("/api/units").then(u => { ops.units = u; renderDispatcherDetail(updated); }))
+                .catch(err => { showMsg(dispMsg, "error", err.message); dBtn.disabled = false; });
             });
             btns.appendChild(dBtn);
           }
           if (ua.assignment_status === "assigned" || ua.assignment_status === "dispatched" || ua.assignment_status === "arrived") {
-            var rBtn = el("button", { className: "btn small", text: "Release", attrs: { type: "button" } });
-            rBtn.addEventListener("click", function () {
+            const rBtn = el("button", { className: "btn small", text: "Release", attrs: { type: "button" } });
+            rBtn.addEventListener("click", () => {
               rBtn.disabled = true;
               apiFetch("/api/unit-assignments/" + ua.id, { method: "PATCH", body: { action: "release" } })
-                .then(function (updated) {
-                  return apiFetch("/api/units").then(function (u) { ops.units = u; renderDispatcherDetail(updated); });
-                })
-                .catch(function (err) { showMsg(dispMsg, "error", err.message); rBtn.disabled = false; });
+                .then(updated => apiFetch("/api/units").then(u => { ops.units = u; renderDispatcherDetail(updated); }))
+                .catch(err => { showMsg(dispMsg, "error", err.message); rBtn.disabled = false; });
             });
             btns.appendChild(rBtn);
           }
@@ -740,9 +804,9 @@
     if (ops.activeRole !== "supervisor") return;
     show($("analytics-detail"), false);
     show($("analytics-content"), true);
-    showMsg($("analytics-msg"), "loading", "Loading oversight data…");
+    showMsg($("analytics-msg"), "loading", "Loading oversight…");
 
-    var incPath = "/api/incidents";
+    let incPath = "/api/incidents";
     if (ops.supFilter === "delayed") incPath += "?delayed_only=true";
     else if (ops.supFilter === "escalated") incPath += "?escalated_only=true";
     else if (ops.supFilter === "cleared") incPath += "?status=cleared";
@@ -755,29 +819,29 @@
       apiFetch("/api/audit-logs?limit=30" + (ops.auditOverridesOnly ? "&overrides_only=true" : "")),
       loadRespondersDropdown()
     ])
-      .then(function (res) {
+      .then(res => {
         showMsg($("analytics-msg"), "loading", "");
         ops.units = res[2] || [];
-        var incidents = res[1] || [];
-        if (ops.supFilter === "active") incidents = incidents.filter(function (i) { return i.status !== "cleared"; });
+        let incidents = res[1] || [];
+        if (ops.supFilter === "active") incidents = incidents.filter(i => i.status !== "cleared");
         renderSupervisorOversight(res[0], incidents, ops.units, res[3] || [], res[4] || []);
       })
-      .catch(function (err) { showMsg($("analytics-msg"), "error", err.message || "Could not load oversight data."); });
+      .catch(err => showMsg($("analytics-msg"), "error", err.message || "Could not load oversight data."));
   }
 
   function renderSupervisorOversight(summary, incidents, units, users, auditLogs) {
-    var host = $("analytics-content");
-    host.replaceChildren();
+    const host = $("analytics-content");
+    clearChildren(host);
 
     // 1. Oversight KPIs
-    var deployedUnits = units.filter(function (u) { return u.operational_status !== "standby" && u.operational_status !== "out_of_service"; }).length;
-    var kpis = el("div", { className: "kpi-grid" });
+    const deployedUnits = units.filter(u => u.operational_status !== "standby" && u.operational_status !== "out_of_service").length;
+    const kpis = el("div", { className: "kpi-grid" });
     [
-      [summary.active_incidents, "Active incidents"],
-      [summary.delayed_incidents, "Delayed responses"],
-      [summary.escalated_incidents, "Escalated cases"],
+      [summary.active_incidents, "Active"],
+      [summary.delayed_incidents, "Delayed"],
+      [summary.escalated_incidents, "Escalated"],
       [deployedUnits + " / " + summary.unit_utilization.total_units, "Units deployed"]
-    ].forEach(function (pair) {
+    ].forEach(pair => {
       kpis.appendChild(el("div", { className: "kpi-card" }, [
         el("div", { className: "kpi-val", text: String(pair[0]) }),
         el("div", { className: "kpi-lbl", text: pair[1] })
@@ -786,27 +850,27 @@
     host.appendChild(kpis);
 
     // 2. Incident Oversight Queue + Filters
-    host.appendChild(el("h2", { text: "Incident Monitoring & Escalations" }));
-    var pills = el("div", { className: "sup-pills" });
-    [["all", "All"], ["active", "Active"], ["delayed", "Delayed"], ["escalated", "Escalated"], ["cleared", "Closed"]].forEach(function (p) {
-      var b = el("button", {
+    host.appendChild(el("h2", { text: "Incidents" }));
+    const pills = el("div", { className: "sup-pills" });
+    [["all", "All"], ["active", "Active"], ["delayed", "Delayed"], ["escalated", "Escalated"], ["cleared", "Closed"]].forEach(p => {
+      const b = el("button", {
         className: "btn small",
         text: p[1],
         attrs: { type: "button", "aria-pressed": ops.supFilter === p[0] ? "true" : "false" }
       });
-      b.addEventListener("click", function () { ops.supFilter = p[0]; loadSupervisorOversight(); });
+      b.addEventListener("click", () => { ops.supFilter = p[0]; loadSupervisorOversight(); });
       pills.appendChild(b);
     });
     host.appendChild(pills);
 
-    var listHost = el("div", { className: "queue-list", attrs: { style: "margin-top: 12px;" } });
+    const listHost = el("div", { className: "queue-list", attrs: { style: "margin-top: 12px;" } });
     if (!incidents.length) {
       listHost.appendChild(el("p", { className: "note", text: "No incidents in this category." }));
     } else {
-      incidents.forEach(function (inc) {
-        var a = inc.latest_assessment;
-        var sev = a ? a.predicted_severity_level : "?";
-        var badges = [
+      incidents.forEach(inc => {
+        const a = inc.latest_assessment;
+        const sev = a ? a.predicted_severity_level : "?";
+        const badges = [
           el("span", { className: "ref-code", text: inc.reference_code }),
           el("span", { className: "status-pill", text: fmtStatus(inc.status), attrs: { "data-status": inc.status } }),
           el("span", { className: "tier-badge", text: "L" + sev, attrs: { "data-level": String(sev) } })
@@ -814,38 +878,38 @@
         if (inc.is_delayed) badges.push(el("span", { className: "badge-flag", text: "Delayed", attrs: { "data-kind": "bad" } }));
         if (inc.is_escalated) badges.push(el("span", { className: "badge-flag", text: "Escalated", attrs: { "data-kind": "bad" } }));
 
-        var c = el("button", { className: "q-card", attrs: { type: "button" } }, [
+        const c = el("button", { className: "q-card", attrs: { type: "button" } }, [
           el("div", { className: "q-card-main" }, [
             el("div", { className: "q-card-top" }, badges),
             el("div", { className: "q-loc", text: inc.location_label }),
-            el("div", { className: "q-meta", text: "Dispatcher: " + (inc.assigned_to ? inc.assigned_to.full_name : "—") + " · Responder: " + (inc.assigned_responder ? inc.assigned_responder.full_name : "Unassigned") + " · Active units: " + inc.active_unit_count })
+            el("div", { className: "q-meta", text: (inc.assigned_to ? inc.assigned_to.full_name : "—") + " · " + (inc.assigned_responder ? inc.assigned_responder.full_name : "Unassigned") + " · " + inc.active_unit_count + " unit(s)" })
           ])
         ]);
-        c.addEventListener("click", function () { openSupervisorIncident(inc.id); });
+        c.addEventListener("click", () => openSupervisorIncident(inc.id));
         listHost.appendChild(c);
       });
     }
     host.appendChild(listHost);
 
     // 3. Unit Utilization & Dispatcher Workload
-    host.appendChild(el("h2", { text: "Resource Utilization & Dispatcher Workload" }));
-    var twoCol = el("div", { className: "grid-2" });
+    host.appendChild(el("h2", { text: "Utilization & Workload" }));
+    const twoCol = el("div", { className: "grid-2" });
 
-    var utilCard = el("div", { className: "chosen" });
-    utilCard.appendChild(el("div", { className: "chosen-label", text: "Response Units by Type (Demo)" }));
-    var byType = summary.unit_utilization.by_type || {};
-    Object.keys(byType).forEach(function (t) {
-      var stats = byType[t];
+    const utilCard = el("div", { className: "chosen" });
+    utilCard.appendChild(el("div", { className: "chosen-label", text: "Units by Type (Demo)" }));
+    const byType = summary.unit_utilization.by_type || {};
+    for (const t in byType) {
+      const stats = byType[t];
       utilCard.appendChild(el("div", {
         className: "q-meta",
-        text: fmtUnitType(t) + ": " + stats.standby + " standby · " + stats.deployed + " deployed · " + stats.out_of_service + " out of service"
+        text: fmtUnitType(t) + ": " + stats.standby + " standby · " + stats.deployed + " deployed · " + stats.out_of_service + " offline"
       }));
-    });
+    }
     twoCol.appendChild(utilCard);
 
-    var wlCard = el("div", { className: "chosen" });
+    const wlCard = el("div", { className: "chosen" });
     wlCard.appendChild(el("div", { className: "chosen-label", text: "Dispatcher Workload" }));
-    (summary.dispatcher_workload || []).forEach(function (d) {
+    (summary.dispatcher_workload || []).forEach(d => {
       wlCard.appendChild(el("div", {
         className: "q-meta",
         text: d.full_name + ": " + d.active_incidents + " active (" + d.total_incidents + " total)"
@@ -855,39 +919,39 @@
     host.appendChild(twoCol);
 
     if (summary.risk_trends) {
-      var rt = summary.risk_trends;
-      var rtCard = el("div", { className: "chosen", attrs: { style: "margin-top: 12px;" } });
-      rtCard.appendChild(el("div", { className: "chosen-label", text: "Historical Risk Factor Trends (Level 3–4 Incidents: " + rt.high_severity_total + ")" }));
+      const rt = summary.risk_trends;
+      const rtCard = el("div", { className: "chosen", attrs: { style: "margin-top: 12px;" } });
+      rtCard.appendChild(el("div", { className: "chosen-label", text: "Level 3–4 Risk Trends (" + rt.high_severity_total + " incidents)" }));
       rtCard.appendChild(el("div", {
         className: "q-meta",
-        text: "Junctions: " + rt.junction_count + " · Nighttime: " + rt.nighttime_count +
-          " · Adverse weather: " + rt.adverse_weather_count + " · Low visibility (<5 mi): " + rt.low_visibility_count +
-          " · Partial/full lane blockage: " + rt.lane_blockage_count
+        text: "Junctions: " + rt.junction_count + " · Night: " + rt.nighttime_count +
+          " · Adverse weather: " + rt.adverse_weather_count + " · Low vis (<5 mi): " + rt.low_visibility_count +
+          " · Lane blockage: " + rt.lane_blockage_count
       }));
       host.appendChild(rtCard);
     }
 
     // 4. Unit Service Availability Control
-    host.appendChild(el("h2", { text: "Demo Response Unit Service Control" }));
-    var uGrid = el("div", { className: "user-list" });
-    units.forEach(function (u) {
-      var row = el("div", { className: "user-row" }, [
+    host.appendChild(el("h2", { text: "Unit Availability" }));
+    const uGrid = el("div", { className: "user-list" });
+    units.forEach(u => {
+      const row = el("div", { className: "user-row" }, [
         el("div", {}, [
           el("div", { className: "q-loc", text: u.unit_code + " · " + fmtUnitType(u.unit_type) }),
-          el("div", { className: "q-meta", text: u.corridor_zone + " · Status: " + fmtStatus(u.operational_status) + (u.active_incident_ref ? " (" + u.active_incident_ref + ")" : "") })
+          el("div", { className: "q-meta", text: u.corridor_zone + " · " + fmtStatus(u.operational_status) + (u.active_incident_ref ? " (" + u.active_incident_ref + ")" : "") })
         ])
       ]);
       if (u.operational_status === "standby" || u.operational_status === "out_of_service") {
-        var nextSt = u.operational_status === "standby" ? "out_of_service" : "standby";
-        var tog = el("button", {
+        const nextSt = u.operational_status === "standby" ? "out_of_service" : "standby";
+        const tog = el("button", {
           className: "btn small",
-          text: u.operational_status === "standby" ? "Mark Out of Service" : "Return to Standby",
+          text: u.operational_status === "standby" ? "Mark Offline" : "Set Standby",
           attrs: { type: "button" }
         });
-        tog.addEventListener("click", function () {
+        tog.addEventListener("click", () => {
           apiFetch("/api/units/" + u.id, { method: "PATCH", body: { operational_status: nextSt } })
-            .then(function () { loadSupervisorOversight(); })
-            .catch(function (err) { showMsg($("analytics-msg"), "error", err.message); });
+            .then(() => loadSupervisorOversight())
+            .catch(err => showMsg($("analytics-msg"), "error", err.message));
         });
         row.appendChild(tog);
       }
@@ -896,21 +960,21 @@
     host.appendChild(uGrid);
 
     // 5. Stakeholder User Account Governance (Create, Role Switch, Deactivation)
-    host.appendChild(el("h2", { text: "Stakeholder Access & Accounts" }));
-    var addUserCard = el("div", { className: "chosen", attrs: { style: "margin-bottom: 12px;" } });
-    addUserCard.appendChild(el("div", { className: "chosen-label", text: "Add Stakeholder Account" }));
-    var newNameEl = el("input", { attrs: { type: "text", id: "new-staff-name", placeholder: "Full name (e.g. Priya Sharma)" } });
-    var newEmailEl = el("input", { attrs: { type: "email", id: "new-staff-email", placeholder: "Email (e.g. priya@toc.gov)" } });
-    var newRoleEl = el("select", { attrs: { id: "new-staff-role" } });
-    [["responder", "Field Responder"], ["dispatcher", "TOC Dispatcher"], ["supervisor", "TOC Supervisor"]].forEach(function (pair) {
+    host.appendChild(el("h2", { text: "Staff Accounts" }));
+    const addUserCard = el("div", { className: "chosen", attrs: { style: "margin-bottom: 12px;" } });
+    addUserCard.appendChild(el("div", { className: "chosen-label", text: "Add Staff Member" }));
+    const newNameEl = el("input", { attrs: { type: "text", id: "new-staff-name", placeholder: "Full name" } });
+    const newEmailEl = el("input", { attrs: { type: "email", id: "new-staff-email", placeholder: "Email" } });
+    const newRoleEl = el("select", { attrs: { id: "new-staff-role" } });
+    [["responder", "Field Responder"], ["dispatcher", "TOC Dispatcher"], ["supervisor", "TOC Supervisor"]].forEach(pair => {
       newRoleEl.appendChild(el("option", { text: pair[1], attrs: { value: pair[0] } }));
     });
-    var addUserBtn = el("button", { className: "btn primary small", text: "Add Staff Member", attrs: { type: "button", style: "margin-top: 8px;" } });
-    addUserBtn.addEventListener("click", function () {
-      var fullName = newNameEl.value.trim();
-      var email = newEmailEl.value.trim();
+    const addUserBtn = el("button", { className: "btn primary small", text: "Add Staff", attrs: { type: "button", style: "margin-top: 8px;" } });
+    addUserBtn.addEventListener("click", () => {
+      const fullName = newNameEl.value.trim();
+      const email = newEmailEl.value.trim();
       if (fullName.length < 2 || !email) {
-        showMsg($("analytics-msg"), "error", "Enter a valid name and email address.");
+        showMsg($("analytics-msg"), "error", "Enter a valid name and email.");
         return;
       }
       addUserBtn.disabled = true;
@@ -918,9 +982,9 @@
         method: "POST",
         body: { full_name: fullName, email: email, role: newRoleEl.value }
       })
-        .then(function () { return loadDirectory(); })
-        .then(function () { loadSupervisorOversight(); })
-        .catch(function (err) { showMsg($("analytics-msg"), "error", err.message); addUserBtn.disabled = false; });
+        .then(() => loadDirectory())
+        .then(() => loadSupervisorOversight())
+        .catch(err => { showMsg($("analytics-msg"), "error", err.message); addUserBtn.disabled = false; });
     });
     addUserCard.appendChild(el("div", { className: "grid-2", attrs: { style: "margin-top: 8px;" } }, [
       el("div", { className: "field" }, [el("label", { text: "Full name", attrs: { "for": "new-staff-name" } }), newNameEl]),
@@ -932,35 +996,35 @@
     addUserCard.appendChild(addUserBtn);
     host.appendChild(addUserCard);
 
-    var usrList = el("div", { className: "user-list" });
-    users.forEach(function (u) {
-      var roleSel = el("select", { attrs: { "aria-label": "Role for " + u.full_name } });
-      ["responder", "dispatcher", "supervisor"].forEach(function (r) {
+    const usrList = el("div", { className: "user-list" });
+    users.forEach(u => {
+      const roleSel = el("select", { attrs: { "aria-label": "Role for " + u.full_name } });
+      ["responder", "dispatcher", "supervisor"].forEach(r => {
         roleSel.appendChild(el("option", { text: r, attrs: { value: r } }));
       });
       roleSel.value = u.role;
-      roleSel.addEventListener("change", function () {
+      roleSel.addEventListener("change", () => {
         apiFetch("/api/users/" + u.id, { method: "PATCH", body: { role: roleSel.value } })
-          .then(function () { return loadDirectory(); })
-          .then(function () { loadSupervisorOversight(); })
-          .catch(function (err) { showMsg($("analytics-msg"), "error", err.message); });
+          .then(() => loadDirectory())
+          .then(() => loadSupervisorOversight())
+          .catch(err => showMsg($("analytics-msg"), "error", err.message));
       });
 
-      var actBtn = el("button", {
+      const actBtn = el("button", {
         className: "btn small",
         text: u.is_active ? "Deactivate" : "Reactivate",
         attrs: { type: "button" }
       });
-      actBtn.addEventListener("click", function () {
+      actBtn.addEventListener("click", () => {
         apiFetch("/api/users/" + u.id, { method: "PATCH", body: { is_active: !u.is_active } })
-          .then(function () { return loadDirectory(); })
-          .then(function () { loadSupervisorOversight(); })
-          .catch(function (err) { showMsg($("analytics-msg"), "error", err.message); });
+          .then(() => loadDirectory())
+          .then(() => loadSupervisorOversight())
+          .catch(err => showMsg($("analytics-msg"), "error", err.message));
       });
 
       usrList.appendChild(el("div", { className: "user-row" }, [
         el("div", {}, [
-          el("div", { className: "q-loc", text: u.full_name + (u.is_active ? "" : " (Deactivated)") }),
+          el("div", { className: "q-loc", text: u.full_name + (u.is_active ? "" : " (Inactive)") }),
           el("div", { className: "q-meta", text: u.email })
         ]),
         el("div", { className: "user-row-controls" }, [roleSel, actBtn])
@@ -969,23 +1033,20 @@
     host.appendChild(usrList);
 
     // 6. System Audit & Override Log
-    host.appendChild(el("h2", { text: "Operational & Override Audit Feed" }));
-    var ovChk = el("input", { attrs: { type: "checkbox" } });
+    host.appendChild(el("h2", { text: "Audit Feed" }));
+    const ovChk = el("input", { attrs: { type: "checkbox" } });
     ovChk.checked = ops.auditOverridesOnly;
-    ovChk.addEventListener("change", function () {
+    ovChk.addEventListener("change", () => {
       ops.auditOverridesOnly = ovChk.checked;
       loadSupervisorOversight();
     });
     host.appendChild(el("label", { className: "mine-toggle", attrs: { style: "margin-bottom: 10px;" } }, [
-      ovChk, document.createTextNode(" Show Supervisor overrides only")
+      ovChk, document.createTextNode(" Overrides only")
     ]));
 
-    var feed = el("ul", { className: "timeline" });
-    auditLogs.forEach(function (log) {
-      feed.appendChild(el("li", { attrs: log.is_override ? { "data-override": "true" } : {} }, [
-        el("div", { text: (log.incident_ref || ("#" + log.incident_id)) + " · " + log.action + " — " + log.detail }),
-        el("div", { className: "timeline-meta", text: log.actor_name + " · " + log.created_at })
-      ]));
+    const feed = el("ul", { className: "timeline" });
+    auditLogs.forEach(log => {
+      feed.appendChild(buildAuditListItem(log, true));
     });
     host.appendChild(feed);
   }
@@ -993,87 +1054,91 @@
   function openSupervisorIncident(id) {
     show($("analytics-content"), false);
     show($("analytics-detail"), true);
-    var host = $("sup-detail-content");
-    host.replaceChildren(el("p", { className: "note", text: "Loading incident…" }));
+    const host = $("sup-detail-content");
+    clearChildren(host);
+    host.appendChild(el("p", { className: "note", text: "Loading incident…" }));
     Promise.all([
       apiFetch("/api/incidents/" + id),
       apiFetch("/api/units")
     ])
-      .then(function (res) {
+      .then(res => {
         ops.units = res[1] || [];
         renderSupervisorIncidentDetail(res[0]);
       })
-      .catch(function (err) { host.replaceChildren(el("p", { className: "error", text: err.message })); });
+      .catch(err => {
+        clearChildren(host);
+        host.appendChild(el("p", { className: "error", text: err.message }));
+      });
   }
 
   function renderSupervisorIncidentDetail(inc) {
     $("sup-detail-ref").textContent = inc.reference_code;
-    var host = $("sup-detail-content");
-    host.replaceChildren();
+    const host = $("sup-detail-content");
+    clearChildren(host);
     renderCommonIncidentHeader(host, inc);
 
     // Explicit Supervisor Emergency Override Panel (Strictly bounded actions)
-    var ovSec = el("div", { className: "detail-section override-box" });
-    ovSec.appendChild(el("h3", { text: "Supervisor Emergency Override (Audited)" }));
+    const ovSec = el("div", { className: "detail-section override-box" });
+    ovSec.appendChild(el("h3", { text: "Supervisor Override (Audited)" }));
 
-    var actSel = el("select", { attrs: { id: "ov-action" } });
+    const actSel = el("select", { attrs: { id: "ov-action" } });
     [
       ["set_escalation", "Escalation / De-escalation"],
       ["reassign_responder", "Reassign Field Responder"],
-      ["reassign_unit", "Reassign Response Unit (Atomic)"],
+      ["reassign_unit", "Reassign Response Unit"],
       ["correct_status", "Correct Incident Status"]
-    ].forEach(function (opt) { actSel.appendChild(el("option", { text: opt[1], attrs: { value: opt[0] } })); });
+    ].forEach(opt => actSel.appendChild(el("option", { text: opt[1], attrs: { value: opt[0] } })));
 
-    var dynBox = el("div", { attrs: { style: "margin-top: 10px;" } });
-    var reasonEl = el("textarea", { attrs: { id: "ov-reason", placeholder: "Mandatory reason for override (min 5 characters)…" } });
-    var ovMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
+    const dynBox = el("div", { attrs: { style: "margin-top: 10px;" } });
+    const reasonEl = el("textarea", { attrs: { id: "ov-reason", placeholder: "Required reason (min 5 characters)…" } });
+    const ovMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
 
-    var activeAssignments = (inc.unit_assignments || []).filter(function (ua) {
-      return ua.assignment_status === "assigned" || ua.assignment_status === "dispatched" || ua.assignment_status === "arrived";
-    });
-    var standbyUnits = (ops.units || []).filter(function (u) { return u.operational_status === "standby"; });
+    const activeAssignments = (inc.unit_assignments || []).filter(ua =>
+      ua.assignment_status === "assigned" || ua.assignment_status === "dispatched" || ua.assignment_status === "arrived"
+    );
+    const standbyUnits = (ops.units || []).filter(u => u.operational_status === "standby");
 
     function renderDynFields() {
-      dynBox.replaceChildren();
-      var act = actSel.value;
+      clearChildren(dynBox);
+      const act = actSel.value;
       if (act === "set_escalation") {
-        var escSel = el("select", { attrs: { id: "ov-esc" } });
+        const escSel = el("select", { attrs: { id: "ov-esc" } });
         escSel.appendChild(el("option", { text: "Escalate incident", attrs: { value: "true" } }));
         escSel.appendChild(el("option", { text: "Clear escalation", attrs: { value: "false" } }));
         escSel.value = inc.is_escalated ? "false" : "true";
-        dynBox.appendChild(el("div", { className: "field" }, [el("label", { text: "Escalation state", attrs: { "for": "ov-esc" } }), escSel]));
+        dynBox.appendChild(el("div", { className: "field" }, [el("label", { text: "Escalation", attrs: { "for": "ov-esc" } }), escSel]));
       } else if (act === "reassign_responder") {
-        var rSel = el("select", { attrs: { id: "ov-resp" } });
-        ops.responders.forEach(function (r) { rSel.appendChild(el("option", { text: r.full_name, attrs: { value: String(r.id) } })); });
-        dynBox.appendChild(el("div", { className: "field" }, [el("label", { text: "New Field Responder", attrs: { "for": "ov-resp" } }), rSel]));
+        const rSel = el("select", { attrs: { id: "ov-resp" } });
+        ops.responders.forEach(r => rSel.appendChild(el("option", { text: r.full_name, attrs: { value: String(r.id) } })));
+        dynBox.appendChild(el("div", { className: "field" }, [el("label", { text: "New Responder", attrs: { "for": "ov-resp" } }), rSel]));
       } else if (act === "reassign_unit") {
-        var oldSel = el("select", { attrs: { id: "ov-old-ua" } });
-        activeAssignments.forEach(function (ua) {
+        const oldSel = el("select", { attrs: { id: "ov-old-ua" } });
+        activeAssignments.forEach(ua => {
           oldSel.appendChild(el("option", { text: ua.unit_code + " (" + fmtStatus(ua.assignment_status) + ")", attrs: { value: String(ua.id) } }));
         });
-        var newSel = el("select", { attrs: { id: "ov-new-unit" } });
-        standbyUnits.forEach(function (u) {
+        const newSel = el("select", { attrs: { id: "ov-new-unit" } });
+        standbyUnits.forEach(u => {
           newSel.appendChild(el("option", { text: u.unit_code + " · " + fmtUnitType(u.unit_type), attrs: { value: String(u.id) } }));
         });
         if (!activeAssignments.length || !standbyUnits.length) {
-          dynBox.appendChild(el("p", { className: "note", text: "Requires at least one active assignment on this incident and one standby unit." }));
+          dynBox.appendChild(el("p", { className: "note", text: "Needs an active assignment and a standby unit." }));
         } else {
           dynBox.appendChild(el("div", { className: "grid-2" }, [
-            el("div", { className: "field" }, [el("label", { text: "Active unit to replace", attrs: { "for": "ov-old-ua" } }), oldSel]),
-            el("div", { className: "field" }, [el("label", { text: "Replacement standby unit", attrs: { "for": "ov-new-unit" } }), newSel])
+            el("div", { className: "field" }, [el("label", { text: "Replace unit", attrs: { "for": "ov-old-ua" } }), oldSel]),
+            el("div", { className: "field" }, [el("label", { text: "With standby unit", attrs: { "for": "ov-new-unit" } }), newSel])
           ]));
         }
       } else if (act === "correct_status") {
-        var stSel = el("select", { attrs: { id: "ov-status" } });
-        ["open", "dispatched", "in_clearance", "cleared"].forEach(function (s) {
+        const stSel = el("select", { attrs: { id: "ov-status" } });
+        ["open", "dispatched", "in_clearance", "cleared"].forEach(s => {
           stSel.appendChild(el("option", { text: fmtStatus(s), attrs: { value: s } }));
         });
         stSel.value = inc.status;
-        var relChk = el("input", { attrs: { type: "checkbox", id: "ov-release" } });
-        dynBox.appendChild(el("div", { className: "field" }, [el("label", { text: "Corrected status", attrs: { "for": "ov-status" } }), stSel]));
+        const relChk = el("input", { attrs: { type: "checkbox", id: "ov-release" } });
+        dynBox.appendChild(el("div", { className: "field" }, [el("label", { text: "Status", attrs: { "for": "ov-status" } }), stSel]));
         if (activeAssignments.length) {
           dynBox.appendChild(el("label", { className: "mine-toggle", attrs: { style: "margin-bottom: 10px;" } }, [
-            relChk, document.createTextNode(" Explicitly release " + activeAssignments.length + " active unit(s) if closing to cleared")
+            relChk, document.createTextNode(" Release " + activeAssignments.length + " active unit(s) if closing")
           ]));
         }
       }
@@ -1082,11 +1147,11 @@
     actSel.addEventListener("change", renderDynFields);
     renderDynFields();
 
-    var applyBtn = el("button", { className: "btn primary small", text: "Apply Override", attrs: { type: "button" } });
-    applyBtn.addEventListener("click", function () {
-      var act = actSel.value;
-      var body = { action: act, reason: reasonEl.value.trim() };
-      if (body.reason.length < 5) { showMsg(ovMsg, "error", "Enter a reason (at least 5 characters)."); return; }
+    const applyBtn = el("button", { className: "btn primary small", text: "Apply Override", attrs: { type: "button" } });
+    applyBtn.addEventListener("click", () => {
+      const act = actSel.value;
+      const body = { action: act, reason: reasonEl.value.trim() };
+      if (body.reason.length < 5) { showMsg(ovMsg, "error", "Enter a reason (min 5 characters)."); return; }
       if (act === "set_escalation") body.is_escalated = $("ov-esc").value === "true";
       else if (act === "reassign_responder") {
         if (!$("ov-resp") || !$("ov-resp").value) { showMsg(ovMsg, "error", "No active responder available."); return; }
@@ -1102,37 +1167,35 @@
 
       applyBtn.disabled = true;
       apiFetch("/api/incidents/" + inc.id + "/override", { method: "POST", body: body })
-        .then(function (updated) {
-          return apiFetch("/api/units").then(function (u) { ops.units = u; renderSupervisorIncidentDetail(updated); });
-        })
-        .catch(function (err) { showMsg(ovMsg, "error", err.message); applyBtn.disabled = false; });
+        .then(updated => apiFetch("/api/units").then(u => { ops.units = u; renderSupervisorIncidentDetail(updated); }))
+        .catch(err => { showMsg(ovMsg, "error", err.message); applyBtn.disabled = false; });
     });
 
-    ovSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Override action", attrs: { "for": "ov-action" } }), actSel]));
+    ovSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Action", attrs: { "for": "ov-action" } }), actSel]));
     ovSec.appendChild(dynBox);
-    ovSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Override Reason (Required)", attrs: { "for": "ov-reason" } }), reasonEl]));
+    ovSec.appendChild(el("div", { className: "field" }, [el("label", { text: "Reason (required)", attrs: { "for": "ov-reason" } }), reasonEl]));
     ovSec.appendChild(applyBtn);
     ovSec.appendChild(ovMsg);
     host.appendChild(ovSec);
 
-    var delSec = el("div", { className: "detail-section" });
-    delSec.appendChild(el("h3", { text: "Remove Incident Record (Supervisor CRUD)" }));
+    const delSec = el("div", { className: "detail-section" });
+    delSec.appendChild(el("h3", { text: "Delete Incident" }));
     delSec.appendChild(el("p", {
       className: "hint",
-      text: "Permanently deletes this incident, its assessments, and audit trail, and returns any assigned units to standby."
+      text: "Permanently deletes this incident and its audit trail, and frees assigned units."
     }));
-    var delMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
-    var delBtn = el("button", {
+    const delMsg = el("div", { className: "msg", attrs: { role: "status", hidden: "hidden" } });
+    const delBtn = el("button", {
       className: "btn small danger",
       text: "Delete Incident",
       attrs: { type: "button", style: "margin-top: 10px;" }
     });
-    delBtn.addEventListener("click", function () {
-      if (!window.confirm("Permanently delete " + inc.reference_code + " and release any assigned response units?")) return;
+    delBtn.addEventListener("click", () => {
+      if (!window.confirm("Permanently delete " + inc.reference_code + " and release assigned units?")) return;
       delBtn.disabled = true;
       apiFetch("/api/incidents/" + inc.id, { method: "DELETE" })
-        .then(function () { loadSupervisorOversight(); })
-        .catch(function (err) { showMsg(delMsg, "error", err.message); delBtn.disabled = false; });
+        .then(() => loadSupervisorOversight())
+        .catch(err => { showMsg(delMsg, "error", err.message); delBtn.disabled = false; });
     });
     delSec.appendChild(delBtn);
     delSec.appendChild(delMsg);
@@ -1147,27 +1210,27 @@
 
   window.WorkspaceOps = {
     onEnterReview: syncDispatchMetaVisibility,
-    submitAssessment: function (payload, context) {
+    submitAssessment: (payload, context) => {
       if (ops.activeRole !== "dispatcher") {
-        return apiFetch("/predict", { method: "POST", body: payload, noRoleHeader: true }).then(function (data) {
+        return apiFetch("/predict", { method: "POST", body: payload, noRoleHeader: true }).then(data => {
           return { persisted: false, prediction: data, incident: null };
         });
       }
-      var body = Object.assign({}, payload, {
-        location_label: context.location_label,
-        latitude: context.latitude,
-        longitude: context.longitude,
-        occurred_at: context.occurred_at,
-        reporting_channel: context.reporting_channel || "caller",
-        assigned_responder_id: context.assigned_responder_id || null,
-        telemetry_provenance: context.telemetry_provenance || {},
-        notes: ""
-      });
-      return apiFetch("/api/incidents", { method: "POST", body: body }).then(function (inc) {
+      const body = {};
+      for (const k in payload) body[k] = payload[k];
+      body.location_label = context.location_label;
+      body.latitude = context.latitude;
+      body.longitude = context.longitude;
+      body.occurred_at = context.occurred_at;
+      body.reporting_channel = context.reporting_channel || "caller";
+      body.assigned_responder_id = context.assigned_responder_id || null;
+      body.telemetry_provenance = context.telemetry_provenance || {};
+      body.notes = "";
+      return apiFetch("/api/incidents", { method: "POST", body: body }).then(inc => {
         return { persisted: true, prediction: inc.latest_assessment, incident: inc };
       });
     },
-    openIncidentDetail: function (id) { switchView("queue"); openIncidentDetail(id); },
+    openIncidentDetail: id => { switchView("queue"); openIncidentDetail(id); },
     switchView: switchView,
     switchRole: switchRole
   };
@@ -1177,17 +1240,17 @@
   /* ------------------------------------------------------------------ */
 
   function init() {
-    $("tab-assess").addEventListener("click", function () { switchView("assess"); });
-    $("tab-queue").addEventListener("click", function () { switchView("queue"); });
-    $("tab-analytics").addEventListener("click", function () { switchView("analytics"); });
+    $("tab-assess").addEventListener("click", () => switchView("assess"));
+    $("tab-queue").addEventListener("click", () => switchView("queue"));
+    $("tab-analytics").addEventListener("click", () => switchView("analytics"));
 
-    document.querySelectorAll(".role-btn").forEach(function (btn) {
-      btn.addEventListener("click", function () { switchRole(btn.dataset.role); });
+    document.querySelectorAll(".role-btn").forEach(btn => {
+      btn.addEventListener("click", () => switchRole(btn.dataset.role));
     });
 
-    var actorSel = $("active-actor-select");
+    const actorSel = $("active-actor-select");
     if (actorSel) {
-      actorSel.addEventListener("change", function () {
+      actorSel.addEventListener("change", () => {
         ops.activeUserId = parseInt(actorSel.value, 10) || null;
         if (ops.activeUserId) localStorage.setItem(USER_KEY, String(ops.activeUserId));
         if (ops.activeView === "queue") loadQueue();
@@ -1204,7 +1267,7 @@
     $("sup-refresh-btn").addEventListener("click", loadSupervisorOversight);
     $("sup-detail-back-btn").addEventListener("click", loadSupervisorOversight);
 
-    loadDirectory().then(function () { applyRoleUI(); });
+    loadDirectory().then(() => applyRoleUI());
   }
 
   init();

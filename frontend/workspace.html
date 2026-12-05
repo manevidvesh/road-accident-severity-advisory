@@ -62,8 +62,7 @@
           <button type="button" id="search-btn" class="btn">Search</button>
         </div>
         <p id="place-help" class="hint">
-          Or <button type="button" id="geo-btn" class="link">use this device’s location</button>.
-          Only if you are at the scene.
+          Or <button type="button" id="geo-btn" class="link">use device location</button> (at scene only).
         </p>
         <p id="place-status" class="note" role="status" hidden></p>
         <ul id="place-results" class="results" hidden></ul>
@@ -105,7 +104,7 @@
           <p id="time-error" class="error" role="alert" hidden></p>
         </div>
       </div>
-      <p id="when-help" class="hint when-help">Local time at the incident location.</p>
+      <p id="when-help" class="hint when-help">Local time at the scene.</p>
 
       <div class="actions">
         <button type="submit" id="get-btn" class="btn primary">Get conditions</button>
@@ -130,7 +129,7 @@
     <div id="retrieve-banner" class="banner" role="status" hidden></div>
 
     <h2>Road features</h2>
-    <p class="hint">Answer each from what you can see at the scene.</p>
+    <p class="hint">Based on what is visible at the scene.</p>
 
     <fieldset class="q" data-key="crossing">
       <legend>Is there a pedestrian crossing?</legend>
@@ -164,13 +163,13 @@
     <p class="hint" id="env-note"></p>
 
     <details id="advanced" class="advanced">
-      <summary>Advanced manual input</summary>
-      <p class="hint">Only change a value if you have a better source. Edited values are marked as edited.</p>
+      <summary>Manual override</summary>
+      <p class="hint">Edit only if you have a better source; changes are marked as edited.</p>
       <div id="advanced-fields" class="grid-2"></div>
     </details>
 
     <div id="dispatch-meta-fields" class="advanced" hidden>
-      <h2>Dispatch registration</h2>
+      <h2>Dispatch details</h2>
       <div class="grid-2" style="margin-top: 12px;">
         <div class="field">
           <label for="rep-channel">Reporting channel</label>
@@ -182,9 +181,9 @@
           </select>
         </div>
         <div class="field">
-          <label for="rep-responder">Assign Field Responder (optional)</label>
+          <label for="rep-responder">Field Responder (optional)</label>
           <select id="rep-responder">
-            <option value="">Unassigned (assign later)</option>
+            <option value="">Unassigned</option>
           </select>
         </div>
       </div>
@@ -209,7 +208,7 @@
     </div>
 
     <h2>Model probabilities</h2>
-    <p class="hint">How the model spread its estimate across the four levels. These are not a measure of accuracy.</p>
+    <p class="hint">Estimated spread across levels (not accuracy).</p>
     <ul id="res-probs" class="probs"></ul>
 
     <div id="res-risk-section" hidden>
@@ -218,8 +217,8 @@
       <ul id="res-risk-factors" class="timeline" style="margin-top: 10px;"></ul>
     </div>
 
-    <h2>Standard response for this level</h2>
-    <p class="hint">Fixed rule-based guidance attached to the predicted level. It is not a separate prediction.</p>
+    <h2>Standard response</h2>
+    <p class="hint">Rule-based guidance for this level.</p>
     <dl id="res-sop" class="sop"></dl>
 
     <p id="res-inputs-note" class="note" hidden></p>
@@ -227,8 +226,7 @@
     <div id="res-saved-banner" class="banner" data-kind="ok" hidden></div>
 
     <p class="limits">
-      Advisory only, not a dispatch decision. The model estimates traffic delay, not injuries or fatalities.
-      It was trained on US accident records (2016–2023) and may be less reliable elsewhere.
+      Advisory only — estimates traffic delay (not injuries). Trained on US records (2016–2023); verify locally.
     </p>
 
     <div class="actions row">
@@ -291,7 +289,7 @@
     <div class="queue-header">
       <div>
         <h1 id="h-analytics" tabindex="-1" style="margin: 24px 0 6px;">Operations Oversight</h1>
-        <p class="hint" style="margin: 0;">Delayed responses, escalations, unit utilization, dispatcher workload, and audit trail.</p>
+        <p class="hint" style="margin: 0;">Delays, escalations, unit utilization, and audit feed.</p>
       </div>
       <button type="button" id="sup-refresh-btn" class="btn small">Refresh</button>
     </div>
